@@ -31,41 +31,43 @@ def _parse_keyword_update(payload):
 
 def _apply_latest_model_snapshot(dashboard, comparison, snapshots, model_history):
     profiles = comparison.get("profiles") or []
-    if not profiles:
+    latest_by_profile = dashboard.get("production_summary", {}).get("latest_by_profile", {})
+    available = {p["profile"]: p for p in profiles}
+    for key in ("local-consensus-cloud", "macbook-27b", "mini-14b"):
+        if snapshots.get(key) or latest_by_profile.get(key):
+            available.setdefault(key, {"profile": key})
+    if not available:
         return
-    selected = next(
-        (item for item in profiles if item.get("profile") == "local-consensus-cloud"),
-        next((item for item in profiles if item.get("profile") == "macbook-27b"), profiles[0]),
-    )
+    selected = available.get("local-consensus-cloud") or available.get("macbook-27b") or next(iter(available.values()))
     profile = selected.get("profile") or ""
     profile_snapshots = snapshots.get(profile) or []
-    # The newest batch may be a historical backlog batch. Dashboard recency must
-    # follow the latest source-post date available for this profile, not that batch.
-    snapshot = profile_snapshots[-1] if profile_snapshots else None
-    if not snapshot:
+    target_date = max([days[-1]["date"] for days in snapshots.values() if days]
+                      + list(dashboard.get("collection_health", {})), default="")
+    if not target_date:
         return
-    target_date = snapshot.get("date") or ""
-    latest_completed = (
-        dashboard.get("production_summary", {}).get("latest_by_profile", {}).get(profile)
-        or selected.get("completed_at") or ""
-    )
+    snapshot = next((day for day in profile_snapshots if day["date"] == target_date), {})
+    latest_completed = latest_by_profile.get(profile) or selected.get("completed_at") or ""
     dashboard["latest"] = {
         "date": target_date,
         "timestamp": latest_completed,
         "profile": profile,
+        "pending": not snapshot,
         "sectors": snapshot.get("sectors") or {},
     }
     changes = {}
     for sector, records in (model_history.get(profile) or {}).items():
         eligible = [item for item in records if item.get("date", "") <= target_date]
         current = next((item for item in eligible if item.get("date") == target_date), None)
-        previous = next((item for item in reversed(eligible) if item.get("date", "") < target_date), None)
+        yesterday = (date.fromisoformat(target_date) - timedelta(days=1)).isoformat()
+        previous = next((item for item in reversed(eligible) if item.get("date") == yesterday), None)
         if current:
+            comparable = (previous and current.get("day_ok", True) and previous.get("day_ok", True)
+                          and current["index"] is not None and previous["index"] is not None)
             changes[sector] = {
                 "date": target_date,
                 "previous_date": previous.get("date") if previous else None,
-                "delta": round(current["index"] - previous["index"], 1) if previous else None,
-                "points": len(eligible),
+                "delta": round(current["index"] - previous["index"], 1) if comparable else None,
+                "points": sum(item["index"] is not None for item in eligible),
             }
     dashboard["latest_changes"] = changes
 
@@ -74,13 +76,27 @@ def _dashboard_payload():
     dashboard_path = os.path.join(ROOT, "data", "dashboard_data.json")
     with open(dashboard_path, "r", encoding="utf-8") as handle:
         dashboard = json.load(handle)
-    from analyzer.platform_trends import history_from_snapshots, fetch_platform_trends
+    from analyzer.platform_trends import fetch_platform_trends
+    from analyzer.sector_trends import add_sector_trends
+    from storage.collection_health import fetch_collection_health, health_for_day
     from post_time import beijing_now
     from storage.mysql_store import fetch_model_comparison, fetch_model_daily_snapshots, fetch_production_summary
     comparison = fetch_model_comparison()
     all_days = fetch_model_daily_snapshots(days=None)
-    model_history = history_from_snapshots(all_days)
-    cutoff = (beijing_now().date() - timedelta(days=29)).isoformat()
+    now = beijing_now()
+    try:
+        health = fetch_collection_health()
+    except Exception as exc:
+        print(f"采集状态查询失败，暂停综合趋势 ({type(exc).__name__})", file=sys.stderr)
+        health = {}
+    if health:
+        # A nightly run can finish after midnight. Once its window closes,
+        # show a missed batch rather than silently displaying an older day.
+        expected = ((now - timedelta(hours=6)).date() - timedelta(days=1)).isoformat()
+        health.setdefault(expected, health_for_day(health, expected))
+    dashboard["collection_health"] = health
+    model_history = add_sector_trends(all_days, health)
+    cutoff = (now.date() - timedelta(days=29)).isoformat()
     snapshots = {profile: [day for day in days if day["date"] >= cutoff]
                  for profile, days in all_days.items()}
     dashboard["model_comparison"] = comparison

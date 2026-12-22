@@ -39,10 +39,11 @@ def _compute_llm_profile(posts: List) -> Dict:
         )
 
     weight = sum(sentiment_weight(r) for r in llm_posts)
-    sentiment_index = round(sum(
+    weighted_sum = sum(
         float(getattr(r, "sentiment_score", 0) or 0) * sentiment_weight(r)
         for r in llm_posts
-    ) / weight * 100, 1) if weight else 0.0
+    )
+    sentiment_index = round(weighted_sum / weight * 100, 1) if weight else 0.0
     known_positions = sum(position[name] for name in ("none", "holding", "trapped", "exited"))
     known_outlooks = sum(outlook[name] for name in ("bullish", "bearish", "sideways"))
     ratio = lambda count, total: round(count / max(total, 1) * 100, 1)
@@ -51,6 +52,8 @@ def _compute_llm_profile(posts: List) -> Dict:
         "sentiment": sentiment, "emotion_tags": emotion_tags,
         "position": position, "intent": intent, "outlook": outlook,
         "market_sentiment_index": sentiment_index,
+        # Retain unrounded totals so a rolling window pools posts, not daily means.
+        "sentiment_weight_sum": weight, "weighted_score_sum": weighted_sum,
         "disagreement_posts": sum(getattr(r, "disagreement_weight", 1.0) < 1 for r in llm_posts),
         "outlook_index": round((outlook["bullish"] - outlook["bearish"]) / max(known_outlooks, 1) * 100, 1),
         "known_position_posts": known_positions, "known_outlook_posts": known_outlooks,
@@ -100,7 +103,7 @@ def compute_sector_index(analysis_results: List) -> Dict:
             "llm_profile": profile,
         }
     platform_values = [v["index"] for v in platform_breakdown.values() if v["llm_profile"]["has_sentiment_data"]]
-    platform_divergence = round(max(platform_values) - min(platform_values), 1) if len(platform_values) >= 2 else 0.0
+    platform_divergence = round(max(platform_values) - min(platform_values), 1) if len(platform_values) >= 2 else None
     
     return {
         "index": index,

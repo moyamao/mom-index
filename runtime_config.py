@@ -54,3 +54,16 @@ def ini_get_float(section: str, option: str, fallback: float) -> float:
 def ini_get_optional(section: str, option: str) -> Optional[str]:
     value = ini_get(section, option, "")
     return value or None
+
+
+def assert_collection_role() -> None:
+    role = os.environ.get("MOM_INDEX_RUNTIME_ROLE", "").strip() or ini_get("runtime", "role", "analyst")
+    allowed_env = os.environ.get("MOM_INDEX_ALLOW_COLLECTION", "").strip().lower()
+    allowed = allowed_env in {"1", "true", "yes", "on"} if allowed_env else ini_get_bool(
+        "runtime", "allow_collection", False
+    )
+    if role != "collector" or not allowed:
+        raise RuntimeError(
+            "当前节点未授权采集。Mac mini 请在 config.ini 设置 [runtime] role=collector、"
+            "allow_collection=true；MacBook 保持 role=analyst。"
+        )

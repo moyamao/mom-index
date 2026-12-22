@@ -280,7 +280,7 @@ def _insert_run(cur, dashboard: Dict, sector_indices: Dict, total_posts: int) ->
             dashboard.get("latest", {}).get("timestamp") or beijing_now().strftime("%Y-%m-%d %H:%M:%S"),
             total_posts,
             len(sector_indices),
-            "mom-index pipeline",
+            "mom-index supplement xueqiu" if dashboard.get("collection_scope") == "xueqiu" else "mom-index pipeline",
             json.dumps(dashboard, ensure_ascii=False),
             json.dumps(sector_indices, ensure_ascii=False),
         ),
@@ -791,6 +791,7 @@ def fetch_latest_collection_today() -> Optional[Dict]:
                 FROM mom_index_runs r
                 WHERE r.run_at >= CURDATE()
                   AND r.run_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+                  AND COALESCE(r.note, '') <> 'mom-index supplement xueqiu'
                   AND EXISTS (
                       SELECT 1 FROM mom_index_posts p WHERE p.run_id = r.id
                   )
@@ -1717,14 +1718,19 @@ def build_model_daily_snapshots(rows):
         day = _row_day(row)
         if day is None:
             continue
-        key = (row["analysis_profile"], day, row["sector"], row["platform"], row["post_id"])
-        if key in unique:
+        platform = "xiaohongshu" if row["platform"] == "xhs" else row["platform"]
+        # Rows arrive newest analysis first. A correction to the publication
+        # date (or a later daytime recrawl) must not double-count a post.
+        identity = (row["analysis_profile"], row["sector"], platform, row["post_id"])
+        if identity in unique:
             continue
-        unique[key] = row
+        if platform != row["platform"]:
+            row = dict(row, platform=platform)
+        unique[identity] = (day, row)
         rows_by_profile[row["analysis_profile"]].append(row)
     disagreement_keys = _disagreement_keys(rows_by_profile)
     grouped = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-    for (profile, day, sector, _, _), row in unique.items():
+    for (profile, sector, _, _), (day, row) in unique.items():
         grouped[profile][day.isoformat()][sector].append(_weighted_analysis(row, disagreement_keys))
 
     from analyzer.index_calculator import compute_sector_index

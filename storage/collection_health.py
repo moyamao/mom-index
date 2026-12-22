@@ -1,0 +1,76 @@
+"""Daily public-source coverage based on collection runs, independent of analysis."""
+from collections import Counter, defaultdict
+
+from post_time import report_day
+
+
+PLATFORMS = ("xueqiu", "weibo", "xiaohongshu")
+
+
+def _status(posts, run_count):
+    counts = {platform: len(posts.get(platform, ())) for platform in PLATFORMS}
+    missing = [platform for platform, count in counts.items() if not count]
+    return {"counts": counts, "missing": missing, "complete": not missing, "run_count": run_count}
+
+
+def health_for_day(health, day_str):
+    """A day absent from the run table has no batches and no public sources."""
+    return health[day_str] if day_str in health else _status({}, 0)
+
+
+def build_collection_health(rows):
+    """Merge run/post rows by the Beijing 06:00 cutoff, including empty runs."""
+    run_days = {}
+    posts = defaultdict(lambda: defaultdict(set))
+    for row in rows:
+        run_id = row["run_id"]
+        if run_id not in run_days:
+            # The collection timestamp alone determines coverage, even for old posts.
+            stamp = row["run_at"]
+            day = report_day(stamp, stamp)
+            run_days[run_id] = day.isoformat() if day else None
+        day_str = run_days[run_id]
+        platform = (row.get("platform") or "").strip().lower()
+        if platform == "xhs":
+            platform = "xiaohongshu"
+        if not day_str or platform not in PLATFORMS:
+            continue
+
+        post_id = str(row.get("post_id") or "").strip().lower()
+        mode = (row.get("source_mode") or "").strip().lower()
+        if (str(row.get("is_mock") or "").lower() in ("1", "true")
+                or "mock" in mode or "模拟" in mode or mode in ("sim", "simulation", "simulated")
+                or post_id.startswith(("xhs_sim_", "mock_"))):
+            continue
+        key = post_id or row.get("content_key")
+        if key:
+            posts[day_str][platform].add(key)
+
+    return {day: _status(posts[day], count)
+            for day, count in Counter(run_days.values()).items() if day}
+
+
+def fetch_collection_health():
+    """Stream only identity metadata from MySQL, retaining runs with no public posts."""
+    from pymysql.cursors import SSDictCursor
+    from storage.mysql_store import _connect
+
+    conn = _connect()
+    try:
+        with conn.cursor(SSDictCursor) as cur:
+            # The writer skips is_mock samples. Legacy samples also have a mock
+            # source_mode or xhs_sim_ ID. Only legacy rows lacking an ID need a
+            # fallback fingerprint, computed on the server without fetching text.
+            cur.execute("""
+                SELECT r.id AS run_id, r.run_at, p.platform, p.source_mode, p.post_id,
+                       CASE WHEN p.id IS NOT NULL AND COALESCE(TRIM(p.post_id), '') = ''
+                            THEN SHA2(COALESCE(NULLIF(TRIM(p.url), ''),
+                                      CONCAT_WS(CHAR(31), p.author, p.post_datetime, p.title, p.content)), 256)
+                       END AS content_key
+                FROM mom_index_runs r
+                LEFT JOIN mom_index_posts p ON p.run_id = r.id
+                    AND p.platform IN ('xueqiu', 'weibo', 'xiaohongshu', 'xhs')
+            """)
+            return build_collection_health(cur)
+    finally:
+        conn.close()

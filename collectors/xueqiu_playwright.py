@@ -2,18 +2,21 @@
 雪球 Playwright 采集器
 
 支持两种方式：
-1. 复用 `.xueqiu_session/` 持久会话目录
-2. 直接把 `conf/config.ini` / `XUEQIU_COOKIE` 里的 Cookie 注入浏览器上下文
+1. 有配置时在临时会话使用 `XUEQIU_COOKIE` / `conf/config.ini` 里的 Cookie
+2. 未配置 Cookie 时复用 `.xueqiu_session/` 持久会话目录
 """
 from __future__ import annotations
 
 import asyncio
 import os
 import re
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
+from tempfile import TemporaryDirectory
 from typing import Dict, List, Optional
 from urllib.parse import quote
 
+import keyword_config
 from .anti_detection import get_anti_detection
 from runtime_config import ini_get_bool, ini_get_float, ini_get_int
 from post_time import normalize_social_datetime
@@ -35,9 +38,22 @@ NEWSLIKE_AUTHORS = {
 }
 
 
+class XueqiuError(RuntimeError):
+    """仅包含可安全记录的采集错误信息。"""
+
+
+class XueqiuAccessError(XueqiuError):
+    """需要人工处理的访问限制，本轮不再切换渠道或尝试其他关键词。"""
+
+
+def safe_error(exc: Exception) -> str:
+    # 浏览器、HTTP 客户端的异常可能含 URL、请求头或页面片段。
+    return str(exc) if isinstance(exc, XueqiuError) else type(exc).__name__
+
+
 def _ensure_playwright():
     if async_playwright is None:
-        raise RuntimeError(
+        raise XueqiuError(
             "未安装 playwright。先执行: python3 -m pip install playwright && python3 -m playwright install chromium"
         )
 
@@ -78,7 +94,7 @@ async def _launch_persistent_context(playwright_obj, user_data_dir: str, headles
                 **launch_kwargs,
             )
         except Exception as e:
-            print(f"    ⚠️ Xueqiu Chrome channel={channel} 启动失败，回退到 Playwright chromium: {e}")
+            print(f"    ⚠️ 雪球 Chrome 启动失败，回退到 Playwright chromium: {safe_error(e)}")
     return await playwright_obj.chromium.launch_persistent_context(**launch_kwargs)
 
 
@@ -171,20 +187,32 @@ async def _has_valid_login_cookie(context) -> bool:
     return valid_hits >= 2
 
 
-async def _inject_cookie_fallback_if_needed(context) -> bool:
-    if await _has_valid_login_cookie(context):
-        return False
-
+@asynccontextmanager
+async def _collection_context():
+    _ensure_playwright()
     cookie_str = _cookie_string()
     cookies = _cookies_from_string(cookie_str)
-    if not cookies:
-        return False
+    if cookie_str and not cookies:
+        raise XueqiuAccessError("雪球 Cookie 格式无效，请检查配置")
+    if not cookies and not os.path.isdir(_session_dir()):
+        raise XueqiuAccessError("缺少雪球 Cookie 和浏览器登录会话")
 
-    try:
-        await context.add_cookies(cookies)
-    except Exception:
-        return False
-    return True
+    # 旧会话即使仍有登录字段也可能已过期。隔离配置的 Cookie，避免覆盖手动登录。
+    profile = TemporaryDirectory(prefix="xueqiu-") if cookies else nullcontext(_session_dir())
+    with profile as session_dir:
+        async with async_playwright() as p:
+            browser = await _launch_persistent_context(p, session_dir, headless=_headless())
+            try:
+                if cookies:
+                    try:
+                        await browser.add_cookies(cookies)
+                    except Exception:
+                        raise XueqiuAccessError("雪球 Cookie 注入失败，请检查配置") from None
+                for script in _ad.get_stealth_scripts():
+                    await browser.add_init_script(script)
+                yield browser
+            finally:
+                await browser.close()
 
 
 def _looks_like_login_page(url: str, html: str) -> bool:
@@ -209,13 +237,9 @@ def _looks_like_login_page(url: str, html: str) -> bool:
 
 def _looks_like_verification_page(url: str, html: str) -> bool:
     head = (html or "")[:12000]
-    markers = [
-        "访问验证",
-        "请按住滑块",
-        "通过后即可继续访问网页",
-        "TraceID",
-    ]
-    return "captcha" in (url or "").lower() or all(marker in head for marker in ["访问验证", "请按住滑块"])
+    return "captcha" in (url or "").lower() or (
+        "访问验证" in head and ("请按住滑块" in head or "通过后即可继续访问网页" in head)
+    )
 
 
 def _keyword_match_ratio(posts: List[Dict], keyword: str) -> float:
@@ -369,7 +393,7 @@ async def _enrich_posts_with_detail(browser, posts: List[Dict], keyword: str, de
                 if debug_dir:
                     safe = _safe_name(f"{keyword}_{index}_detail")
                     with open(os.path.join(debug_dir, f"xueqiu_pw_{safe}.txt"), "w", encoding="utf-8") as f:
-                        f.write(f"url={url}\\nerror={e}\\n")
+                        f.write(f"error={safe_error(e)}\n")
                 continue
         return posts
     finally:
@@ -454,9 +478,11 @@ async def _switch_to_latest_sort(page) -> tuple[bool, str]:
 async def _search_xueqiu_on_page(browser, page, keyword: str, limit: int, debug_dir: Optional[str]) -> List[Dict]:
     url = _search_url(keyword)
     try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
     except PlaywrightTimeoutError:
-        await page.goto(url, wait_until="commit", timeout=45000)
+        response = await page.goto(url, wait_until="commit", timeout=45000)
+    if response and response.status in (401, 403, 429):
+        raise XueqiuAccessError(f"雪球搜索页访问受限，HTTP {response.status}")
 
     # 优先切到“讨论”tab，避免综合页混入股票/公告/新闻结果。
     try:
@@ -483,24 +509,21 @@ async def _search_xueqiu_on_page(browser, page, keyword: str, limit: int, debug_
         with open(os.path.join(debug_dir, f"xueqiu_pw_{safe}.html"), "w", encoding="utf-8") as f:
             f.write(html)
         await page.screenshot(path=os.path.join(debug_dir, f"xueqiu_pw_{safe}.png"), full_page=True)
-        print(f"    调试页面: title={await page.title()} url={current_url}")
-
     if _looks_like_verification_page(current_url, html):
-        print(f"    ⚠️ 雪球触发访问验证，请在浏览器里手动完成滑块后再继续: {keyword}")
-        if debug_dir:
-            print(f"    调试文件已保存到: {debug_dir}")
-        return []
+        raise XueqiuAccessError("雪球触发访问验证，请在浏览器中手动完成验证后再采集")
 
     if _looks_like_login_page(current_url, html):
-        raise RuntimeError(f"雪球页面仍要求登录，当前停留在未登录首页: {current_url}")
+        raise XueqiuAccessError("雪球页面仍要求登录，请检查登录状态或更新 Cookie")
 
     if not latest_sort:
-        raise RuntimeError(f"雪球未确认最新讨论排序，停止提取以免混入历史结果: {sort_label}")
+        raise XueqiuError(f"雪球未确认最新讨论排序，停止提取以免混入历史结果: {sort_label}")
 
     if current_url.rstrip("/") == "https://xueqiu.com" and keyword not in html:
-        raise RuntimeError(f"雪球搜索未生效，当前仍停留在首页: {current_url}")
+        raise XueqiuError("雪球搜索未生效，当前仍停留在首页")
 
     posts = await _extract_posts(page, keyword, limit)
+    if not posts:
+        raise XueqiuError("雪球最新讨论页面未提取到符合条件的帖子")
     posts = await _enrich_posts_with_detail(browser, posts, keyword, debug_dir)
     return posts
 
@@ -634,32 +657,14 @@ async def _extract_posts(page, keyword: str, limit: int) -> List[Dict]:
 
     ratio = _keyword_match_ratio(posts, keyword)
     if posts and ratio < 0.15:
-        return []
+        raise XueqiuError(f"雪球页面结果相关性过低 ({ratio:.0%})")
     return posts
 
 
 async def search_xueqiu(keyword: str, limit: int = 10) -> List[Dict]:
-    _ensure_playwright()
-    session_dir = _session_dir()
-    os.makedirs(session_dir, exist_ok=True)
-
-    async with async_playwright() as p:
-        browser = await _launch_persistent_context(p, session_dir, headless=_headless())
-        for script in _ad.get_stealth_scripts():
-            await browser.add_init_script(script)
-
-        await _inject_cookie_fallback_if_needed(browser)
-
+    async with _collection_context() as browser:
         page = await browser.new_page()
-        debug_dir = _debug_dir()
-        try:
-            posts = await _search_xueqiu_on_page(browser, page, keyword, limit, debug_dir)
-            if posts:
-                return posts
-
-            raise RuntimeError(f"雪球页面抓取为空: {page.url}")
-        finally:
-            await browser.close()
+        return await _search_xueqiu_on_page(browser, page, keyword, limit, _debug_dir())
 
 
 def _search_url(keyword: str, tab: str = "timeline") -> str:
@@ -674,46 +679,39 @@ def collect_keyword(keyword: str, limit: int = 10) -> List[Dict]:
 
 
 async def _collect_all_async() -> Dict[str, List[Dict]]:
-    from .xueqiu_collector import SEARCH_KEYWORDS
-
+    keywords_by_sector = keyword_config.get_keywords()
     result: Dict[str, List[Dict]] = {}
-    session_dir = _session_dir()
-    os.makedirs(session_dir, exist_ok=True)
-
-    async with async_playwright() as p:
-        browser = await _launch_persistent_context(p, session_dir, headless=_headless())
-        for script in _ad.get_stealth_scripts():
-            await browser.add_init_script(script)
-
-        await _inject_cookie_fallback_if_needed(browser)
-
+    failures = []
+    async with _collection_context() as browser:
         page = await browser.new_page()
         debug_dir = _debug_dir()
-        try:
-            limit = int(os.environ.get("XUEQIU_PLAYWRIGHT_LIMIT", os.environ.get("XUEQIU_COUNT", "10")))
-            for sector_key, keywords in SEARCH_KEYWORDS.items():
-                collected: List[Dict] = []
-                for keyword in keywords:
-                    try:
-                        posts = await _search_xueqiu_on_page(browser, page, keyword, limit, debug_dir)
-                        collected.extend(posts)
-                        print(f"  [雪球-{sector_key}] '{keyword}' → {len(posts)} 条")
-                        _ad.sleep_like_human("search")
-                    except Exception as e:
-                        print(f"  [雪球-{sector_key}] '{keyword}' 失败: {e}")
+        limit = int(os.environ.get("XUEQIU_PLAYWRIGHT_LIMIT", os.environ.get("XUEQIU_COUNT", "10")))
+        for sector_key, keywords in keywords_by_sector.items():
+            collected: List[Dict] = []
+            for keyword in keywords:
+                try:
+                    posts = await _search_xueqiu_on_page(browser, page, keyword, limit, debug_dir)
+                    collected.extend(posts)
+                    print(f"  [雪球-{sector_key}] '{keyword}' → {len(posts)} 条")
+                    _ad.sleep_like_human("search")
+                except XueqiuAccessError:
+                    raise
+                except Exception as e:
+                    failures.append(safe_error(e))
+                    print(f"  [雪球-{sector_key}] '{keyword}' 失败: {failures[-1]}")
 
-                seen = set()
-                unique: List[Dict] = []
-                for post in collected:
-                    dedupe_key = post.get("id") or post.get("url") or post.get("title")
-                    if dedupe_key in seen:
-                        continue
-                    seen.add(dedupe_key)
-                    unique.append(post)
-                result[sector_key] = unique
-        finally:
-            await browser.close()
+            seen = set()
+            unique: List[Dict] = []
+            for post in collected:
+                dedupe_key = post.get("id") or post.get("url") or post.get("title")
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                unique.append(post)
+            result[sector_key] = unique
 
+    if not any(result.values()):
+        raise XueqiuError("雪球浏览器采集为空，" + ("、".join(dict.fromkeys(failures)) or "未获取到帖子"))
     return result
 
 

@@ -23,7 +23,7 @@ from storage.mysql_store import (
     fetch_production_summary,
 )
 from keyword_config import get_keywords, get_sector_catalog
-from runtime_config import ini_get, ini_get_bool, ini_get_int
+from runtime_config import ini_get, ini_get_bool, ini_get_int, assert_collection_role as _assert_collection_role
 from post_time import normalize_social_datetime, beijing_now, report_day
 from local_llm_runtime import local_llm_for_analysis
 
@@ -31,19 +31,6 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
 SECTOR_HINTS = get_keywords()
 SECTOR_NAMES.update({item["code"]: item["name"] for item in get_sector_catalog()})
-
-
-def _assert_collection_role() -> None:
-    role = os.environ.get("MOM_INDEX_RUNTIME_ROLE", "").strip() or ini_get("runtime", "role", "analyst")
-    allowed_env = os.environ.get("MOM_INDEX_ALLOW_COLLECTION", "").strip().lower()
-    allowed = allowed_env in {"1", "true", "yes", "on"} if allowed_env else ini_get_bool(
-        "runtime", "allow_collection", False
-    )
-    if role != "collector" or not allowed:
-        raise RuntimeError(
-            "当前节点未授权采集。Mac mini 请在 config.ini 设置 [runtime] role=collector、"
-            "allow_collection=true；MacBook 保持 role=analyst。"
-        )
 
 
 def _build_post_detail_dataset(all_posts: dict, analysis_results: dict) -> dict:
@@ -333,13 +320,18 @@ def _deconflict_cross_sector_posts(all_posts: dict) -> dict:
     return result
 
 
-def _filter_recent_posts(all_posts: dict, now=None) -> tuple[dict, dict]:
+def _filter_recent_posts(all_posts: dict, now=None, *, supplement_days=None) -> tuple[dict, dict]:
     """优先使用目标自然日样本；数量不足时自动扩大到最近若干天。"""
     max_age_days = max(1, ini_get_int("recency", "max_age_days", 7))
     daily_min_posts = max(1, ini_get_int("recency", "daily_min_posts", 20))
     now = now or beijing_now()
     target_day = report_day(now, now)
     cutoff = min(now - timedelta(days=max_age_days), datetime.combine(target_day, datetime.min.time()))
+    if supplement_days is not None:
+        # Include the current report and the requested preceding calendar days,
+        # even if a keyword already has enough fresh hits for the daily job.
+        max_age_days = supplement_days
+        cutoff = datetime.combine(target_day - timedelta(days=supplement_days), datetime.min.time())
     day_label = "昨日" if target_day < now.date() else "今日"
     filtered_posts = {}
     windows = {}
@@ -385,10 +377,12 @@ def _filter_recent_posts(all_posts: dict, now=None) -> tuple[dict, dict]:
             post for post in kept
             if report_day(post["published_at"], now) == target_day
         ]
-        use_daily = len(daily_posts) >= daily_min_posts
+        use_daily = supplement_days is None and len(daily_posts) >= daily_min_posts
         selected = daily_posts if use_daily else kept
         mode = "day" if use_daily else "week"
         label = day_label if use_daily else f"近{max_age_days}天"
+        if supplement_days is not None:
+            label, mode = f"补抓 {cutoff.date()} 至 {target_day}", "supplement"
         filtered_posts[sector] = selected
         windows[sector] = {
             "mode": mode,
@@ -406,7 +400,7 @@ def _filter_recent_posts(all_posts: dict, now=None) -> tuple[dict, dict]:
     return filtered_posts, windows
 
 
-def run_pipeline():
+def run_pipeline(*, xueqiu_days=None):
     """执行完整的数据采集→分析→指数计算流程"""
     _assert_collection_role()
     print("=" * 65)
@@ -419,13 +413,23 @@ def run_pipeline():
     
     reused_collection = None
     refreshed_platforms = set()
-    if _should_reuse_today_collection() and mysql_enabled():
+    supplement = xueqiu_days is not None
+    if supplement:
+        if xueqiu_days < 0 or not mysql_enabled():
+            raise RuntimeError("雪球补抓需要启用 MySQL，回看天数不能为负")
+        if not xueqiu_enabled():
+            raise RuntimeError("雪球未启用，请在采集节点检查配置")
+    elif _should_reuse_today_collection() and mysql_enabled():
         try:
             reused_collection = fetch_latest_collection_today()
         except Exception as e:
             print(f"  ⚠️ 检查今日采集批次失败，将执行正常采集: {e}")
 
-    if reused_collection:
+    if supplement:
+        all_posts = collect_xueqiu()
+        if not any(all_posts.values()):
+            raise RuntimeError("雪球没有返回帖子，本次未写入")
+    elif reused_collection:
         all_posts = reused_collection["posts"]
         reused_total = sum(len(posts) for posts in all_posts.values())
         print(
@@ -445,7 +449,9 @@ def run_pipeline():
     all_posts = _dedupe_posts_by_title(all_posts)
     collection_at = (datetime.fromisoformat(reused_collection["run_at"])
                      if reused_collection and not refreshed_platforms else beijing_now())
-    all_posts, analysis_windows = _filter_recent_posts(all_posts, collection_at)
+    all_posts, analysis_windows = _filter_recent_posts(all_posts, collection_at, supplement_days=xueqiu_days)
+    if supplement and not any(all_posts.values()):
+        raise RuntimeError("搜索有返回，但指定时间内没有可用的新帖，本次未写入")
 
     if mysql_enabled():
         from analyzer.llm_sentiment import llm_profile
@@ -459,6 +465,9 @@ def run_pipeline():
     
     total_collected = sum(len(v) for v in all_posts.values())
     print(f"\n  共采集 {total_collected} 条帖子\n")
+    if supplement and not total_collected:
+        print("雪球返回的有效帖子均已处理，不启动模型、不创建空批次。")
+        return
     
     # ===== 第2步: LLM分析 =====
     print("🧠 第2步: LLM 多维度分析")
@@ -490,7 +499,7 @@ def run_pipeline():
     
     # ===== 第4步: 存储历史 =====
     print("\n💾 第4步: 存储历史记录")
-    dashboard = get_dashboard_data()
+    dashboard = {"collection_scope": "xueqiu"} if supplement else get_dashboard_data()
     from analyzer.llm_sentiment import llm_model_name, llm_profile, llm_prompt_version
     dashboard["analysis_identity"] = {
         "profile": llm_profile(),
@@ -525,6 +534,29 @@ def run_pipeline():
             path = save_pending_run(note, all_posts, analysis_results, sector_indices, dashboard,
                                     reused_collection["run_id"] if reused_collection and not refreshed_platforms else None)
             raise RuntimeError(f"MySQL 写入失败，本次不发布；恢复文件：{path}") from e
+
+        from storage.collection_health import fetch_collection_health, health_for_day
+        try:
+            health = fetch_collection_health()
+            status = health_for_day(health, dashboard["latest"]["date"])
+            counts = status["counts"]
+            print(f"  [来源检查] 当日去重入库 · 雪球 {counts['xueqiu']} · 微博 {counts['weibo']} · 小红书 {counts['xiaohongshu']}")
+            if not status["complete"]:
+                print("  ⚠️ 采集来源不齐，暂停综合趋势，保留原始数据。")
+        except Exception as exc:
+            print(f"  ⚠️ 采集来源状态未验证 ({type(exc).__name__})")
+
+    if supplement:
+        # A single source must never replace the full site's cached cards/files.
+        from collections import Counter
+        by_day = Counter(report_day(p["published_at"], collection_at).isoformat()
+                         for posts in all_posts.values() for p in posts)
+        print("雪球新增入库（按报告日）", dict(sorted(by_day.items())))
+        engines = Counter(r.sentiment_source for items in analysis_results.values() for r in items)
+        print("Mac mini 判定统计", dict(engines))
+        if not run_id or engines["llm"] + engines["insufficient"] != total_collected:
+            raise RuntimeError("补抓结果不完整，请核对上方入库批次及模型判定。")
+        return dashboard
 
     add_record(sector_indices, analysis_results, run_at=collection_at)
     history = get_dashboard_data()

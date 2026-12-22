@@ -1,8 +1,8 @@
 """
 雪球采集器
 
-依赖登录 Cookie，优先读取：
-- conf/config.ini -> [xueqiu] -> cookie
+优先读取 XUEQIU_COOKIE，其次读取 conf/config.ini 中的 [xueqiu] cookie。
+浏览器模式也可复用手动登录的持久会话。
 
 可选环境变量：
 - MOM_INDEX_ENABLE_XUEQIU=1
@@ -23,18 +23,24 @@ from urllib.parse import quote
 
 import requests
 
+import keyword_config
+
 from .anti_detection import get_anti_detection
-from .xueqiu_playwright import collect_keyword as collect_keyword_playwright, collect_all as collect_all_playwright
+from .xueqiu_playwright import (
+    XueqiuAccessError,
+    XueqiuError,
+    _session_dir,
+    collect_keyword as collect_keyword_playwright,
+    collect_all as collect_all_playwright,
+    safe_error,
+)
 from runtime_config import ini_get, ini_get_int
-from keyword_config import get_keywords
 from post_identity import fallback_id
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(__file__))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 OUTPUT_FILE = os.path.join(DATA_DIR, "xueqiu_posts.json")
 DEFAULT_CONFIG_FILE = os.path.join(PROJECT_ROOT, "conf", "config.ini")
-
-SEARCH_KEYWORDS = get_keywords()
 
 _ad = get_anti_detection()
 SEARCH_ENDPOINTS = [
@@ -78,13 +84,6 @@ def _write_debug(keyword: str, suffix: str, body: str) -> None:
         f.write(body)
 
 
-def _response_preview(text: str, limit: int = 220) -> str:
-    compact = re.sub(r"\s+", " ", (text or "")).strip()
-    if len(compact) <= limit:
-        return compact
-    return compact[:limit] + "..."
-
-
 def _read_ini_xueqiu_config() -> Dict[str, str]:
     config_path = os.environ.get("MOM_INDEX_CONFIG_FILE", DEFAULT_CONFIG_FILE).strip() or DEFAULT_CONFIG_FILE
     if not os.path.exists(config_path):
@@ -106,23 +105,15 @@ def _read_ini_xueqiu_config() -> Dict[str, str]:
 
 
 def xueqiu_enabled() -> bool:
-    if _env_flag("MOM_INDEX_ENABLE_XUEQIU", default=False):
-        return True
-    ini_config = _read_ini_xueqiu_config()
-    return bool(ini_config.get("cookie") or os.environ.get("XUEQIU_COOKIE", "").strip())
+    return _env_flag("MOM_INDEX_ENABLE_XUEQIU", default=False) or bool(_cookie())
 
 
 def _has_playwright_session() -> bool:
-    session_dir = os.environ.get(
-        "XUEQIU_SESSION_DIR",
-        os.path.join(PROJECT_ROOT, ".xueqiu_session"),
-    ).strip()
-    return os.path.isdir(os.path.expanduser(session_dir))
+    return os.path.isdir(_session_dir())
 
 
 def _cookie() -> str:
-    ini_config = _read_ini_xueqiu_config()
-    return os.environ.get("XUEQIU_COOKIE", ini_config.get("cookie", "")).strip()
+    return os.environ.get("XUEQIU_COOKIE", "").strip() or _read_ini_xueqiu_config().get("cookie", "")
 
 
 def _headers(referer: str) -> Dict[str, str]:
@@ -237,16 +228,15 @@ def _parse_items(payload: Dict, keyword: str) -> List[Dict]:
     return posts
 
 
-def _classify_non_json_response(text: str) -> str:
-    preview = _response_preview(text)
+def _classify_non_json_response(text: str) -> XueqiuError:
     lowered = (text or "").lower()
+    if "captcha" in lowered or "访问验证" in lowered or "请按住滑块" in lowered or "安全验证" in lowered:
+        return XueqiuAccessError("雪球接口触发访问验证，请在浏览器中手动完成验证")
     if "<html" in lowered or "<!doctype html" in lowered:
-        if "captcha" in lowered or "验证" in text or "安全" in text:
-            return f"雪球触发验证页: {preview}"
         if "登录" in text or "sign in" in lowered:
-            return f"雪球返回登录页，Cookie 可能失效: {preview}"
-        return f"雪球返回 HTML 页，可能被风控或接口已变更: {preview}"
-    return f"雪球返回非 JSON 内容: {preview}"
+            return XueqiuAccessError("雪球返回登录页，请检查登录状态或更新 Cookie")
+        return XueqiuError("雪球接口返回 HTML 页")
+    return XueqiuError("雪球接口返回非 JSON 内容")
 
 
 def _keyword_match_ratio(posts: List[Dict], keyword: str) -> float:
@@ -269,22 +259,25 @@ def search_xueqiu(keyword: str) -> List[Dict]:
         or ini_get("xueqiu", "source_mode", "auto").strip().lower()
         or "auto"
     )
-    cookie = _cookie()
-    if not cookie:
-        raise RuntimeError("缺少雪球 Cookie，请在 conf/config.ini 的 [xueqiu] 里配置 cookie")
+    if not _cookie():
+        if mode == "api" or not _has_playwright_session():
+            raise XueqiuAccessError("缺少雪球 Cookie，请配置 Cookie 或使用已登录的浏览器会话")
+        mode = "playwright"
 
     def _search_api(kw: str) -> List[Dict]:
         session = requests.Session()
         count = int(os.environ.get("XUEQIU_COUNT", str(ini_get_int("xueqiu", "count", 10))))
         pages = int(os.environ.get("XUEQIU_PAGES", str(ini_get_int("xueqiu", "pages", 2))))
         all_posts: List[Dict] = []
-        last_error = None
 
         warmup_url = "https://xueqiu.com/"
         try:
-            session.get(warmup_url, headers=_headers(warmup_url), proxies=PROXY, timeout=15)
+            warmup = session.get(warmup_url, headers=_headers(warmup_url), proxies=PROXY, timeout=15)
         except Exception:
             pass
+        else:
+            if warmup.status_code in (401, 403, 429):
+                raise XueqiuAccessError(f"雪球首页访问受限，HTTP {warmup.status_code}")
 
         for page in range(1, pages + 1):
             params = {
@@ -295,7 +288,7 @@ def search_xueqiu(keyword: str) -> List[Dict]:
                 "source": "all",
             }
             page_posts: List[Dict] = []
-            page_success = False
+            errors = []
 
             for endpoint in SEARCH_ENDPOINTS:
                 endpoint_name = endpoint.rsplit("/", 1)[-1].replace(".json", "")
@@ -309,35 +302,38 @@ def search_xueqiu(keyword: str) -> List[Dict]:
                     )
                     _write_debug(kw, f"{endpoint_name}_page{page}", resp.text)
 
+                    if resp.status_code in (401, 403, 429):
+                        raise XueqiuAccessError(f"雪球接口访问受限，HTTP {resp.status_code}")
                     if resp.status_code != 200:
-                        last_error = RuntimeError(f"雪球接口 HTTP {resp.status_code}: {endpoint_name}")
-                        continue
+                        raise XueqiuError(f"HTTP {resp.status_code}")
 
                     try:
                         payload = resp.json()
-                    except Exception:
-                        last_error = RuntimeError(_classify_non_json_response(resp.text))
-                        continue
+                    except ValueError:
+                        raise _classify_non_json_response(resp.text) from None
 
-                    error_desc = payload.get("error_description") or payload.get("error_description_cn")
-                    if error_desc:
-                        last_error = RuntimeError(f"雪球接口报错: {error_desc}")
-                        continue
+                    if not isinstance(payload, dict):
+                        raise XueqiuError("雪球接口响应格式异常")
+                    error_desc = str(payload.get("error_description") or payload.get("error_description_cn") or "")
+                    code = str(payload.get("error_code") or "")
+                    if error_desc or code not in ("", "0"):
+                        if any(marker in error_desc.lower() for marker in ("验证", "captcha", "频繁", "登录")):
+                            raise XueqiuAccessError("雪球接口要求登录或访问验证，请在浏览器中检查")
+                        suffix = f" (code={code})" if re.fullmatch(r"-?\d{1,8}", code) else ""
+                        raise XueqiuError(f"雪球接口报错{suffix}")
 
                     page_posts = _parse_items(payload, kw)
                     if not page_posts:
-                        last_error = RuntimeError(f"雪球接口空结果: {endpoint_name}")
-                        continue
-
-                    page_success = True
+                        raise XueqiuError("雪球接口未返回符合条件的帖子")
                     break
+                except XueqiuAccessError:
+                    raise
                 except Exception as e:
-                    last_error = e
-                    continue
+                    errors.append(f"{endpoint_name} {safe_error(e)}")
 
-            if not page_success:
+            if not page_posts:
                 if page == 1:
-                    raise RuntimeError(str(last_error or "雪球搜索失败"))
+                    raise XueqiuError("、".join(errors) or "雪球搜索失败")
                 break
 
             all_posts.extend(page_posts)
@@ -345,7 +341,7 @@ def search_xueqiu(keyword: str) -> List[Dict]:
 
         ratio = _keyword_match_ratio(all_posts, kw)
         if all_posts and ratio < 0.15:
-            raise RuntimeError(f"雪球结果相关性过低 ({ratio:.0%})")
+            raise XueqiuError(f"雪球结果相关性过低 ({ratio:.0%})")
         return all_posts
 
     def _search_playwright(kw: str) -> List[Dict]:
@@ -371,14 +367,18 @@ def search_xueqiu(keyword: str) -> List[Dict]:
             ("api", _search_api),
         ]
 
-    last_error = None
-    for _, fn in strategies.get(mode, strategies["auto"]):
+    failures = []
+    for source, fn in strategies.get(mode, strategies["auto"]):
         try:
-            return fn(keyword)
+            posts = fn(keyword)
+            if posts:
+                return posts
+            raise XueqiuError("未获取到帖子")
+        except XueqiuAccessError:
+            raise
         except Exception as e:
-            last_error = e
-            continue
-    raise RuntimeError(str(last_error or "雪球搜索失败"))
+            failures.append(f"{source} {safe_error(e)}")
+    raise XueqiuError("、".join(failures))
 
 
 def collect_all() -> Dict[str, List[Dict]]:
@@ -389,22 +389,32 @@ def collect_all() -> Dict[str, List[Dict]]:
     )
     if mode == "playwright":
         result = collect_all_playwright()
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
-        return result
+    else:
+        result = _collect_by_keyword()
+    if not any(result.values()):
+        raise XueqiuError("雪球采集为空，未获取到帖子")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    return result
 
+
+def _collect_by_keyword() -> Dict[str, List[Dict]]:
     result: Dict[str, List[Dict]] = {}
+    failures = []
 
-    for sector_key, keywords in SEARCH_KEYWORDS.items():
+    for sector_key, keywords in keyword_config.get_keywords().items():
         collected: List[Dict] = []
         for keyword in keywords:
             try:
                 posts = search_xueqiu(keyword)
                 collected.extend(posts)
                 print(f"  [雪球-{sector_key}] '{keyword}' → {len(posts)} 条")
+            except XueqiuAccessError:
+                raise
             except Exception as e:
-                print(f"  [雪球-{sector_key}] '{keyword}' 失败: {e}")
+                failures.append(safe_error(e))
+                print(f"  [雪球-{sector_key}] '{keyword}' 失败: {failures[-1]}")
 
         seen = set()
         unique: List[Dict] = []
@@ -416,10 +426,8 @@ def collect_all() -> Dict[str, List[Dict]]:
             unique.append(post)
         result[sector_key] = unique
 
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
-
+    if failures and not any(result.values()):
+        raise XueqiuError("雪球采集为空，" + "、".join(dict.fromkeys(failures)))
     return result
 
 

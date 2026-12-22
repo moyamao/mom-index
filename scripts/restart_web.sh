@@ -18,6 +18,14 @@ mkdir -p "$LOG_DIR"
 
 PORT="$($PYTHON_BIN -c 'from runtime_config import ini_get_int; print(ini_get_int("web", "port", 8081))')"
 
+check_dashboard_data() {
+  # The first request rebuilds model history. Do not launch more copies while it runs.
+  if ! curl -fsS --connect-timeout 3 --max-time 240 "http://127.0.0.1:$PORT/api/dashboard-data" >/dev/null; then
+    echo "错误: Web 已监听，但看板数据加载失败，请检查 $LOG_FILE" >&2
+    return 1
+  fi
+}
+
 is_project_web_process() {
   local pid="$1"
   [[ "$pid" == <-> ]] || return 1
@@ -65,8 +73,8 @@ rm -f "$PID_FILE"
 listener="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
 if [[ -n "$listener" ]]; then
   listener_pid="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || true)"
-  if is_project_web_process "$listener_pid" && \
-     curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/dashboard-data" >/dev/null 2>&1; then
+  if is_project_web_process "$listener_pid"; then
+    check_dashboard_data
     echo "$listener_pid" > "$PID_FILE"
     echo "Web 服务已由系统自动重新拉起: http://0.0.0.0:$PORT/dashboard.html"
     echo "PID: $listener_pid"
@@ -92,7 +100,8 @@ for _ in {1..30}; do
     tail -n 30 "$LOG_FILE" >&2
     exit 1
   fi
-  if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/dashboard-data" >/dev/null 2>&1; then
+  if curl -fsS --head --max-time 3 "http://127.0.0.1:$PORT/dashboard.html" >/dev/null 2>&1; then
+    check_dashboard_data
     echo "Web 服务已启动: http://0.0.0.0:$PORT/dashboard.html"
     echo "PID: $pid"
     echo "日志: $LOG_FILE"
