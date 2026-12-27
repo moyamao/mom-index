@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 sys.path.insert(0, ROOT)
 
 from keyword_config import list_keyword_records, list_sector_records, set_keyword, set_sector
-from runtime_config import ini_get, ini_get_bool, ini_get_int
+from runtime_config import PRODUCTION_PROFILE, ini_get, ini_get_bool, ini_get_int
 
 
 def _parse_keyword_update(payload):
@@ -29,24 +29,13 @@ def _parse_keyword_update(payload):
     return sector, keyword, enabled
 
 
-def _apply_latest_model_snapshot(dashboard, comparison, snapshots, model_history):
-    profiles = comparison.get("profiles") or []
-    latest_by_profile = dashboard.get("production_summary", {}).get("latest_by_profile", {})
-    available = {p["profile"]: p for p in profiles}
-    for key in ("local-consensus-cloud", "macbook-27b", "mini-14b"):
-        if snapshots.get(key) or latest_by_profile.get(key):
-            available.setdefault(key, {"profile": key})
-    if not available:
-        return
-    selected = available.get("local-consensus-cloud") or available.get("macbook-27b") or next(iter(available.values()))
-    profile = selected.get("profile") or ""
+def _apply_latest_model_snapshot(dashboard, snapshots, model_history):
+    profile = PRODUCTION_PROFILE
     profile_snapshots = snapshots.get(profile) or []
-    target_date = max([days[-1]["date"] for days in snapshots.values() if days]
+    target_date = max([day["date"] for day in profile_snapshots]
                       + list(dashboard.get("collection_health", {})), default="")
-    if not target_date:
-        return
     snapshot = next((day for day in profile_snapshots if day["date"] == target_date), {})
-    latest_completed = latest_by_profile.get(profile) or selected.get("completed_at") or ""
+    latest_completed = dashboard.get("production_summary", {}).get("latest_by_profile", {}).get(profile, "")
     dashboard["latest"] = {
         "date": target_date,
         "timestamp": latest_completed,
@@ -72,17 +61,32 @@ def _apply_latest_model_snapshot(dashboard, comparison, snapshots, model_history
     dashboard["latest_changes"] = changes
 
 
+def _forward_validation():
+    """An optional local export. Never expose the job's private ledger or trigger a run here."""
+    path = os.path.join(ROOT, "outputs", "sentiment-forward", "summary.json")
+    try:
+        with open(path, encoding="utf-8") as fp:
+            summary = json.load(fp)
+        if (isinstance(summary, dict) and summary.get("version") == 1
+                and isinstance(summary.get("rows"), list)):
+            return summary
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def _dashboard_payload():
-    dashboard_path = os.path.join(ROOT, "data", "dashboard_data.json")
-    with open(dashboard_path, "r", encoding="utf-8") as handle:
-        dashboard = json.load(handle)
-    from analyzer.platform_trends import fetch_platform_trends
+    from analyzer.platform_trends import build_platform_trends
     from analyzer.sector_trends import add_sector_trends
     from storage.collection_health import fetch_collection_health, health_for_day
     from post_time import beijing_now
-    from storage.mysql_store import fetch_model_comparison, fetch_model_daily_snapshots, fetch_production_summary
-    comparison = fetch_model_comparison()
-    all_days = fetch_model_daily_snapshots(days=None)
+    from storage.mysql_store import (
+        build_keyword_history, build_model_daily_snapshots, fetch_production_rows, fetch_production_summary,
+    )
+    # Never seed the live page from an old multi-model JSON export.
+    dashboard = {}
+    rows = fetch_production_rows()
+    all_days = build_model_daily_snapshots(rows)
     now = beijing_now()
     try:
         health = fetch_collection_health()
@@ -99,13 +103,14 @@ def _dashboard_payload():
     cutoff = (now.date() - timedelta(days=29)).isoformat()
     snapshots = {profile: [day for day in days if day["date"] >= cutoff]
                  for profile, days in all_days.items()}
-    dashboard["model_comparison"] = comparison
+    dashboard["keyword_history"] = build_keyword_history(rows)
     dashboard["model_daily_snapshots"] = snapshots
     dashboard["production_summary"] = fetch_production_summary()
-    dashboard["platform_sentiment_trends"] = fetch_platform_trends()
+    dashboard["platform_sentiment_trends"] = build_platform_trends(rows)
     dashboard["model_sector_history"] = model_history
+    dashboard["forward_validation"] = _forward_validation()
     dashboard["sector_catalog"] = list_sector_records(enabled_only=True)
-    _apply_latest_model_snapshot(dashboard, comparison, snapshots, model_history)
+    _apply_latest_model_snapshot(dashboard, snapshots, model_history)
     return dashboard
 
 

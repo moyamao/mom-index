@@ -28,7 +28,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="单关键词试采，不入库")
-    mode.add_argument("--collect", action="store_true", help="按项目全部关键词补抓、初判并增量入库")
+    mode.add_argument("--collect", action="store_true", help="按项目全部关键词补抓、由 Mac mini 判定并增量入库")
     parser.add_argument("--keyword", default="海力士", help="仅用于试采")
     parser.add_argument("--days", type=int, default=7, help="补抓接受当前报告日及之前 N 天的搜索结果")
     args = parser.parse_args(argv)
@@ -43,9 +43,6 @@ def main(argv=None):
         if args.check:
             check_search(args.keyword.strip())
         else:
-            # These settings belong to this command only. Respect existing environment overrides.
-            os.environ.setdefault("MOM_INDEX_LLM_MODE", "all")
-            os.environ.setdefault("MOM_INDEX_LLM_MAX_POSTS_PER_RUN", "5000")
             from pipeline import run_pipeline
             run_pipeline(xueqiu_days=args.days)
     except XueqiuError as exc:

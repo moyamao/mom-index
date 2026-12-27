@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -16,8 +18,57 @@ import urllib.request
 from runtime_config import ini_get, ini_get_bool, ini_get_int
 
 
+def configured_lora_path(*, require_r2=False):
+    setting = ini_get("local_llm", "lora_path", "")
+    root = Path(__file__).resolve().parent
+    if setting:
+        adapter = Path(setting).expanduser()
+        if not adapter.is_absolute():
+            adapter = root / adapter
+    elif require_r2:
+        from analyzer.forward_r2 import ADAPTER
+        deployed = root / "private/forward-mini" / ADAPTER.relative_to(root)
+        adapter = deployed if deployed.is_file() else ADAPTER
+    else:
+        return None
+    if not adapter.is_file():
+        raise RuntimeError(f"微调权重不存在，不回退到底模: {adapter}，请检查 [local_llm] lora_path")
+    return adapter.resolve()
+
+
+def _verify_r2_weights(model, adapter):
+    from analyzer.forward_r2 import ADAPTER_SHA256, BASE_SHA256
+    for path, expected in ((adapter, ADAPTER_SHA256), (model, BASE_SHA256)):
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != expected:
+            raise RuntimeError(f"不是 R2 对应的 14B 底模或微调权重: {path}")
+
+
+def _check_lora(port, adapter):
+    # /v1/models reports only the base model, even with a LoRA loaded.
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/lora-adapters")
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"无法核验本机 LoRA: HTTP {response.status}")
+        entries = json.load(response)
+        if not (isinstance(entries, list) and len(entries) == 1
+                and Path(entries[0]["path"]).resolve() == adapter
+                and float(entries[0]["scale"]) == 1):
+            raise RuntimeError(f"本机服务未加载指定的微调权重或权重系数不为 1: {adapter}")
+    except (OSError, HTTPException, ValueError, TypeError, KeyError) as exc:
+        raise RuntimeError("无法核验本机服务的微调权重") from exc
+    finally:
+        conn.close()
+
+
 class LocalLlmRuntime:
-    def __init__(self):
+    def __init__(self, *, require_r2=False):
+        self.require_r2 = require_r2
         self.enabled = ini_get_bool("local_llm", "enabled", False)
         self.process = None
         self.log_handle = None
@@ -26,7 +77,10 @@ class LocalLlmRuntime:
         self._owner_lock = None
 
     def __enter__(self):
+        self.adapter = configured_lora_path(require_r2=self.require_r2)
         if not self.enabled:
+            if self.adapter:
+                raise RuntimeError("配置了 lora_path，请开启 [local_llm] enabled=true 以核验微调权重")
             return self
         model = Path(ini_get("local_llm", "model_path", "")).expanduser().resolve()
         server_setting = ini_get("local_llm", "llama_server", "llama-server").strip()
@@ -36,6 +90,8 @@ class LocalLlmRuntime:
         request_timeout = ini_get_int("local_llm", "request_timeout_seconds", 120)
         if not model.is_file():
             raise RuntimeError(f"模型文件不存在: {model}")
+        if self.require_r2:
+            _verify_r2_weights(model, self.adapter)
         # Hold this lock throughout an owned process's lifetime. Otherwise a
         # second job might reuse that temporary server just before it is killed.
         self._acquire_ownership_lock(port)
@@ -61,8 +117,8 @@ class LocalLlmRuntime:
             # Only reuse a server that reports the configured model identity.
             # Never attach ownership to a process started outside this context.
             model_id = self._wait_ready(port, model, min(startup_timeout, 15))
-            self.reused = True
             self._configure_environment(port, model_id, request_timeout)
+            self.reused = True
             self._release_ownership_lock()
             print(f"  复用本机常驻模型: {model_id}；任务结束后保持运行", flush=True)
             return self
@@ -77,6 +133,8 @@ class LocalLlmRuntime:
             server, "-m", str(model), "--host", "127.0.0.1", "--port", str(port),
             "-c", str(context), "-ngl", "99", "--parallel", "1", "--no-reasoning-preserve",
         ]
+        if self.adapter:
+            command.extend(["--lora", str(self.adapter)])
         print(f"  启动本机模型，日志: {self.log_path}", flush=True)
         self.process = subprocess.Popen(
             command,
@@ -110,6 +168,9 @@ class LocalLlmRuntime:
             self._owner_lock = None
 
     def _configure_environment(self, port, model_id, request_timeout):
+        if self.adapter:
+            _check_lora(port, self.adapter)
+            print(f"  已核验微调权重: {self.adapter.name}", flush=True)
         base_url = f"http://127.0.0.1:{port}"
         os.environ.update({
             "QWEN_BASE_URL": base_url,
@@ -198,4 +259,4 @@ class LocalLlmRuntime:
 
 
 def local_llm_for_analysis():
-    return LocalLlmRuntime()
+    return LocalLlmRuntime(require_r2=True)

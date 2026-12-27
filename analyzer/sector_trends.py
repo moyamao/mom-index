@@ -32,6 +32,7 @@ def _daily(card, day, health):
     outlook_reason = source_reason or (f"明确预期不足 {OUTLOOK_MIN} 条" if outlook < OUTLOOK_MIN else "")
     return {
         "date": day, "index": card.get("index") if n else None, "post_count": n,
+        "direction_only": llm.get("direction_only", False),
         "day_ok": not day_reason, "day_reason": day_reason,
         "outlook_ok": not outlook_reason, "outlook_reason": outlook_reason,
     }
@@ -41,11 +42,14 @@ def _window(cards, health, end, length):
     count = weight = total = 0
     sources = set()
     reason = ""
+    methods = set()
     for offset in range(length):
         day = (end - timedelta(days=offset)).isoformat()
         details = cards.get(day, {}).get("details", {})
         profile = details.get("llm_profile", {})
         n = profile.get("analyzed_posts", 0)
+        if n:
+            methods.add(profile.get("direction_only", False))
         count += n
         weight += profile.get("sentiment_weight_sum", 0)
         total += profile.get("weighted_score_sum", 0)
@@ -58,7 +62,9 @@ def _window(cards, health, end, length):
             if problem:
                 reason = f"{day[5:]} {problem}"
     if not reason:
-        if count < TREND_MIN:
+        if len(methods) > 1:
+            reason = "切换 R2，等待同口径数据"
+        elif count < TREND_MIN:
             reason = f"累计观点不足 {TREND_MIN} 条"
         elif len(sources) < TREND_PLATFORMS:
             reason = f"观点来源不足 {TREND_PLATFORMS} 个平台"

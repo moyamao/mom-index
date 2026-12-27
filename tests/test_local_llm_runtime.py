@@ -3,10 +3,60 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from local_llm_runtime import LocalLlmRuntime
+from local_llm_runtime import LocalLlmRuntime, configured_lora_path, local_llm_for_analysis
 
 
 class LocalLlmRuntimeTest(unittest.TestCase):
+    @patch("local_llm_runtime.ini_get", return_value="missing/author-r2.gguf")
+    def test_missing_lora_cannot_fall_back_to_the_base_model(self, _):
+        with self.assertRaisesRegex(RuntimeError, "微调权重不存在"):
+            configured_lora_path()
+
+    @patch("local_llm_runtime.HTTPConnection")
+    @patch("local_llm_runtime.subprocess.Popen")
+    def test_reuse_rejects_wrong_or_missing_lora_without_stopping_the_service(self, popen, http):
+        response = http.return_value.getresponse.return_value
+        response.status = 200
+        runtime = LocalLlmRuntime()
+        runtime.enabled = True
+        adapter = Path("/models/author-r2.gguf")
+        with patch("local_llm_runtime.configured_lora_path", return_value=adapter), \
+             patch("local_llm_runtime.Path.is_file", return_value=True), \
+             patch("local_llm_runtime.ini_get_bool", return_value=True), \
+             patch.object(runtime, "_require_free_port", side_effect=RuntimeError("occupied")), \
+             patch.object(runtime, "_wait_ready", return_value="base.gguf"):
+            for entries in ([], [{"path": "/models/other.gguf", "scale": 1}],
+                            [{"path": str(adapter), "scale": 0}]):
+                with self.subTest(entries=entries), patch("local_llm_runtime.json.load", return_value=entries):
+                    with self.assertRaisesRegex(RuntimeError, "未加载指定"):
+                        with runtime:
+                            self.fail("wrong adapter")
+                    self.assertIsNone(runtime._owner_lock)
+        popen.assert_not_called()
+        http.return_value.request.assert_called_with("GET", "/lora-adapters")
+
+    @patch("local_llm_runtime.HTTPConnection")
+    @patch("local_llm_runtime.subprocess.Popen")
+    def test_owned_server_loads_and_verifies_adapter(self, popen, http):
+        adapter = Path("/models/author-r2.gguf")
+        http.return_value.getresponse.return_value.status = 200
+        runtime = local_llm_for_analysis()
+        runtime.enabled = True
+        with patch.dict(os.environ), patch("local_llm_runtime.configured_lora_path", return_value=adapter) as locate, \
+             patch("local_llm_runtime._verify_r2_weights") as verify, \
+             patch("local_llm_runtime.json.load", return_value=[{"path": str(adapter), "scale": 1}]), \
+             patch("local_llm_runtime.Path.is_file", return_value=True), \
+             patch("local_llm_runtime.shutil.which", return_value="llama-server"), \
+             patch.object(runtime, "_require_free_port"), patch.object(runtime, "_stop_owned"), \
+             patch.object(runtime, "_wait_ready", return_value="base.gguf"):
+            with runtime:
+                cmd = popen.call_args.args[0]
+                locate.assert_called_once_with(require_r2=True)
+                verify.assert_called_once()
+                self.assertEqual(cmd[cmd.index("--lora") + 1], str(adapter))
+                http.return_value.request.assert_called_once_with("GET", "/lora-adapters")
+                self.assertEqual(os.environ["MOM_INDEX_LLM_MODEL"], "base.gguf")
+
     @patch("local_llm_runtime.ini_get_bool", return_value=False)
     def test_disabled_runtime_does_nothing(self, _):
         runtime = LocalLlmRuntime()

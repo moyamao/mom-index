@@ -11,7 +11,7 @@ import requests
 from datetime import datetime
 from typing import List, Dict, Optional
 
-from .xhs_playwright import collect_all as collect_all_playwright
+from .xhs_playwright import clean_xhs_notes, collect_all as collect_all_playwright
 from runtime_config import ini_get
 from keyword_config import get_keywords
 
@@ -86,7 +86,7 @@ def search_notes(keyword: str, count: int = 20) -> List[Dict]:
             for item in items:
                 note = item.get("note") or item.get("note_card") or item
                 if note and isinstance(note, dict):
-                    notes.append(_parse_note(note))
+                    notes.append(dict(_parse_note(note), keyword=keyword))
             return notes
         else:
             print(f"  XHS API错误: {resp.status_code} {resp.text[:100]}")
@@ -250,16 +250,8 @@ def collect_all() -> Dict[str, List[Dict]]:
             for kw in keywords:
                 notes = search_notes(kw, count=5)
                 all_notes.extend(notes)
-            seen = set()
-            unique = []
-            for n in all_notes:
-                dedupe_key = n.get("id") or n.get("title")
-                if dedupe_key in seen:
-                    continue
-                seen.add(dedupe_key)
-                unique.append(n)
-            result[sector_key] = unique
-            print(f"  [小红书-{sector_key}] 采集到 {len(unique)} 条")
+            result[sector_key] = clean_xhs_notes(all_notes)
+            print(f"  [小红书-{sector_key}] 采集到 {len(result[sector_key])} 条")
         return result
 
     strategies = {

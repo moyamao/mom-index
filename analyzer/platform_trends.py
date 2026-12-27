@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from post_time import normalize_social_datetime, report_day
+from runtime_config import R2_VERSION
 
 
 def build_platform_trends(rows):
@@ -15,9 +16,7 @@ def build_platform_trends(rows):
             continue
         seen.add(key)
         stamp = normalize_social_datetime(row.get('post_datetime'))
-        if (not stamp or row.get('analysis_engine') != 'llm'
-                or row.get('content_type') != 'opinion'
-                or row.get('level') in {'垃圾帖', '资讯帖'}):
+        if not stamp or row.get('analysis_engine') != 'llm':
             continue
         dt = datetime.fromisoformat(stamp)
         day = report_day(stamp, row.get('source_run_at'))
@@ -29,21 +28,34 @@ def build_platform_trends(rows):
             groups[(profile, row['sector'], row['platform'], period, bucket)].append(row)
     series = defaultdict(list)
     for (profile, sector, platform, period, bucket), items in sorted(groups.items()):
+        r2 = [x for x in items if x.get('prompt_version') == R2_VERSION]
+        # Select a method before excluding skipped posts. Otherwise an all-skip
+        # R2 period can incorrectly resurrect the legacy score in that period.
+        items = [x for x in (r2 or items) if x.get('content_type') == 'opinion'
+                 and (not r2 or x.get('sentiment_label') in ('positive', 'neutral', 'negative'))]
+        if not items:
+            continue
         count = len(items)
-        # LLM scores are stored on [-1, 1]; expose the same [-100, 100]
-        # sentiment index used by the dashboard.
-        mean = sum(float(x['sentiment_score']) for x in items) / count * 100
         records = series[(profile, sector, platform, period)]
         current_dt = datetime.fromisoformat(bucket)
         step = timedelta(hours=1) if period == 'hourly' else timedelta(days=7 if period == 'weekly' else 1)
         previous = records[-1] if records else None
-        contiguous = previous and datetime.fromisoformat(previous['date']) + step == current_dt
+        contiguous = (previous and datetime.fromisoformat(previous['date']) + step == current_dt
+                      and previous['direction_only'] == bool(r2))
+        if r2:
+            directions = {label: sum(x['sentiment_label'] == label for x in items)
+                          for label in ('positive', 'neutral', 'negative')}
+            mean = 100 * (directions['positive'] - directions['negative']) / count
+            breakdown = {'directions': directions}
+        else:
+            mean = sum(float(x['sentiment_score']) for x in items) / count * 100
+            breakdown = {'buy_count': sum(x['intent'] == 'buy' for x in items),
+                         'sell_count': sum(x['intent'] == 'sell' for x in items),
+                         'fear_ratio': round(sum(float(x['sentiment_score']) < 0 for x in items) / count, 4),
+                         'greed_ratio': round(sum(float(x['sentiment_score']) > 0 for x in items) / count, 4)}
         records.append({'date': bucket, 'post_count': count, 'sentiment_mean': round(mean, 4),
                         'change': round(mean - previous['sentiment_mean'], 4) if contiguous else None,
-                        'fear_ratio': round(sum(float(x['sentiment_score']) < 0 for x in items) / count, 4),
-                        'greed_ratio': round(sum(float(x['sentiment_score']) > 0 for x in items) / count, 4),
-                        'buy_count': sum(x['intent'] == 'buy' for x in items),
-                        'sell_count': sum(x['intent'] == 'sell' for x in items)})
+                        'direction_only': bool(r2), **breakdown})
     return {'timezone': 'Asia/Shanghai', 'time_basis': 'hourly-post-time,daily-report-day',
             'note': '小时按发布时间；日/周按报告日；缺失时段不补零；change仅比较连续时段；情绪指数范围为 -100 至 +100。',
             'series': [{'analysis_profile': profile, 'sector': s, 'platform': p, 'period': t, 'records': r}
@@ -69,27 +81,8 @@ def build_model_sector_history(rows):
 
 
 def fetch_platform_trends():
-    from storage.mysql_store import _connect, mysql_enabled
-    if not mysql_enabled():
-        return {'timezone': 'Asia/Shanghai', 'series': [], 'note': 'MySQL未启用'}
-    conn = _connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute('''
-                SELECT p.sector, p.platform, p.post_id, p.post_datetime,
-                       r.run_at AS source_run_at,
-                       a.level, a.sentiment_score, a.intent, a.analysis_profile,
-                       a.analysis_engine, a.content_type
-                FROM mom_index_posts p JOIN mom_index_analysis a
-                  ON a.run_id=p.run_id AND a.sector=p.sector
-                 AND a.platform=p.platform AND a.post_id=p.post_id
-                JOIN mom_index_runs r ON r.id=p.run_id
-                WHERE p.post_datetime IS NOT NULL
-                ORDER BY p.run_id DESC, p.id DESC, a.id DESC
-            ''')
-            return build_platform_trends(cur.fetchall())
-    finally:
-        conn.close()
+    from storage.mysql_store import fetch_production_rows
+    return build_platform_trends(fetch_production_rows())
 
 
 def fetch_model_sector_history():

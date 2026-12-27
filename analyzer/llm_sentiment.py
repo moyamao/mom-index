@@ -9,16 +9,23 @@ from typing import Any, List, Optional
 
 import requests
 
-from runtime_config import ini_get, ini_get_bool, ini_get_float, ini_get_int, ini_get_optional
+from runtime_config import PRODUCTION_PROFILE, R2_VERSION, ini_get, ini_get_bool, ini_get_float, ini_get_int, ini_get_optional
 from analyzer.model_privacy import request_options
 from analyzer.llm_contract import model_response_format, validate_model_payload
 from analyzer.sentiment_prompts import sentiment_v7_prompt, sentiment_v71_prompt
+from analyzer.index_calculator import SECTOR_NAMES
 
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4.1-mini"
 ANALYSIS_TEXT_VERSION = "author-reply-v2"
 QUOTE_ONLY_TEXT = "【仅转发/引用，无作者新增表态】"
+XHS_RELEVANCE_PROMPT = (
+    "小红书：只分析与目标板块投资有关的内容。sector 是检索范围，不是作者表态或相关证据。"
+    "结合 analysis_text 的标题和正文理解简称、代码和口语，不要求命中搜索词。"
+    "例如纳指板块的“QQQ跌麻了”相关。只谈其他板块、生活消费、招聘广告时用 unrelated 和 skip；"
+    "只有“跌麻了”等无法辨明对象的内容用 none 和 skip。仍只输出 owner 和 emotion。"
+)
 
 
 @dataclass
@@ -37,6 +44,7 @@ class LlmSentimentDecision:
     confidence: float
     reasoning: str
     source: str = "llm"
+    owner: str = ""
 
 
 def llm_sentiment_enabled() -> bool:
@@ -77,7 +85,9 @@ def _model() -> str:
 
 
 def llm_model_name() -> str:
-    """Return the exact configured model name for persistence and auditing."""
+    """Record the adapter separately from the base model ID sent to llama-server."""
+    if llm_profile() == PRODUCTION_PROFILE:
+        return f"{os.path.basename(_model())} + LoRA R2"
     return _model()
 
 
@@ -91,6 +101,8 @@ def llm_profile() -> str:
 
 
 def llm_prompt_version() -> str:
+    if llm_profile() == PRODUCTION_PROFILE:
+        return R2_VERSION
     return (
         os.environ.get("MOM_INDEX_LLM_PROMPT_VERSION", "").strip()
         or ini_get("llm", "prompt_version", "sentiment-v6").strip()
@@ -190,6 +202,15 @@ def llm_ready() -> bool:
     return llm_sentiment_enabled() and bool(_model())
 
 
+def require_production_llm() -> None:
+    """Check after the managed llama-server has set its URL and model ID."""
+    if llm_profile() != PRODUCTION_PROFILE:
+        raise RuntimeError(f"Mac mini 生产分析要求 [llm] profile={PRODUCTION_PROFILE}")
+    if not llm_ready() or llm_mode() == "off":
+        raise RuntimeError("生产分析需要启用 Mac mini 本机模型，未使用规则替代")
+    request_options("", _base_url(), local_only=True)
+
+
 def should_run_llm_second_pass(result: Any) -> bool:
     mode = _mode()
     if mode == "off":
@@ -216,11 +237,36 @@ def should_run_llm_second_pass(result: Any) -> bool:
     return False
 
 
-def analyze_sentiment_with_llm(*, title: str, content: str, sector: str, platform: str, current_result: Any) -> Optional[LlmSentimentDecision]:
+def _r2_decision(parsed: dict) -> LlmSentimentDecision:
+    owner, emotion = parsed["owner"], parsed["emotion"]
+    excluded = owner == "unrelated"
+    label = "skip" if excluded else emotion
+    direction = {"negative": -1, "neutral": 0, "positive": 1, "skip": 0}[label]
+    attribution = {"author": "作者本人", "other": "他人或引述", "market": "市场群体",
+                   "unrelated": "与目标投资无关", "none": "无明确情绪"}[owner]
+    return LlmSentimentDecision(
+        content_type="spam" if excluded else "news" if label == "skip" else "opinion",
+        sentiment_score=direction, sentiment_label=label, owner=owner,
+        emotion_tags=[], emotion_intensity=0, intent="unknown", intent_strength=0,
+        position_status="unknown", market_outlook="unknown", investor_maturity="not_applicable",
+        maturity_confidence=0, confidence=0, reasoning=f"情绪归属：{attribution}",
+    )
+
+
+def analyze_sentiment_with_llm(*, title: str, content: str, sector: str, platform: str,
+                               current_result: Any, local_only: bool = False,
+                               keyword: str = "") -> Optional[LlmSentimentDecision]:
     if not llm_ready():
         return None
 
-    text = _analysis_text(title=title, content=content, platform=platform, max_chars=_max_chars())
+    prompt_version = llm_prompt_version()
+    is_r2 = prompt_version == R2_VERSION
+    if is_r2:
+        from analyzer import forward_r2
+        from analyzer.sentiment_v61_input import analysis_text_v61
+        text = analysis_text_v61(title=title, content=content, platform=platform, max_chars=1200)
+    else:
+        text = _analysis_text(title=title, content=content, platform=platform, max_chars=_max_chars())
     # Short actions and even emoji-only posts can express an author's emotion.
     # Only an actually empty input can be skipped without semantic judgement.
     if not text:
@@ -234,22 +280,35 @@ def analyze_sentiment_with_llm(*, title: str, content: str, sector: str, platfor
         )
 
     base_url = _base_url()
-    options = request_options(platform, base_url)
+    options = request_options(platform, base_url, local_only=local_only or is_r2)
     headers = {"Content-Type": "application/json"}
     if _api_key():
         headers["Authorization"] = f"Bearer {_api_key()}"
 
-    prompt_version = llm_prompt_version()
+    if is_r2:
+        system = forward_r2.SYSTEM["content"]
+        if platform in {"xiaohongshu", "xhs"}:
+            system += "\n" + XHS_RELEVANCE_PROMPT
+            name = SECTOR_NAMES.get(sector, sector)
+            sector = f"{name}（检索词：{keyword}）" if keyword else name
+        user = json.dumps(dict(platform=platform, sector=sector, analysis_text=text),
+                          ensure_ascii=False, separators=(",", ":"))
+        generation = forward_r2.GENERATION
+    else:
+        system = _system_prompt(include_reasoning=_request_reasoning(), prompt_version=prompt_version)
+        user = json.dumps(dict(sector=sector, platform=platform, analysis_text=text), ensure_ascii=False)
+        generation = {
+            **generation_options(),
+            "max_tokens": max(768 if prompt_version in {"sentiment-v7", "sentiment-v7.1"} else 384, _max_output_tokens()),
+            "chat_template_kwargs": {"enable_thinking": False},
+            "response_format": _response_format(),
+        }
     payload = {
         "model": _model(),
-        **generation_options(),
-        "max_tokens": max(768 if prompt_version in {"sentiment-v7", "sentiment-v7.1"} else 384, _max_output_tokens()),
-        "chat_template_kwargs": {"enable_thinking": False},
-        "response_format": _response_format(),
+        **generation,
         "messages": [
-            {"role": "system", "content": _system_prompt(include_reasoning=_request_reasoning(), prompt_version=prompt_version)},
-            {"role": "user", "content": json.dumps(
-                {"sector": sector, "platform": platform, "analysis_text": text}, ensure_ascii=False)},
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
         ],
     }
     parsed = None
@@ -268,6 +327,10 @@ def analyze_sentiment_with_llm(*, title: str, content: str, sector: str, platfor
             if choice.get("finish_reason") == "length":
                 raise ValueError("LLM输出被token上限截断")
             content_text = choice.get("message", {}).get("content", "")
+            if is_r2:
+                if choice.get("finish_reason", "stop") != "stop":
+                    raise ValueError("R2 输出不完整")
+                return _r2_decision(forward_r2.validate_prediction(json.loads(content_text)))
             parsed = validate_model_payload(_parse_json_payload(content_text))
             break
         except (requests.exceptions.RequestException, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:

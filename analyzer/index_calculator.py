@@ -3,6 +3,7 @@ from typing import Dict, List
 import json
 import os
 from post_time import beijing_now, report_day
+from runtime_config import R2_VERSION
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -15,13 +16,25 @@ SECTOR_NAMES = {
 }
 
 
-def _compute_llm_profile(posts: List) -> Dict:
+def _compute_llm_profile(posts: List, *, direction_only=False) -> Dict:
     llm_posts = [
         r for r in posts
         if getattr(r, "sentiment_source", "rules") == "llm"
         and getattr(r, "content_type", "opinion") == "opinion"
         and getattr(r, "level", "") not in {"垃圾帖", "资讯帖"}
     ]
+    if direction_only:
+        counts = {name: sum(r.sentiment_label == name for r in llm_posts)
+                  for name in ("positive", "negative", "neutral")}
+        n = sum(counts.values())
+        total = counts["positive"] - counts["negative"]
+        return {
+            "direction_only": True, "analyzed_posts": n, "sentiment": counts,
+            "coverage_ratio": round(n * 100 / max(len(posts), 1), 1),
+            "market_sentiment_index": round(100 * total / n, 1) if n else 0.0,
+            "sentiment_weight_sum": n, "weighted_score_sum": total,
+            "has_sentiment_data": bool(n),
+        }
     sentiment = {name: sum(getattr(r, "sentiment_label", "neutral") == name for r in llm_posts)
                  for name in ("fear", "greed", "neutral", "mixed")}
     emotion_tags = {name: sum(name in (getattr(r, "emotion_tags", []) or []) for r in llm_posts)
@@ -78,11 +91,18 @@ def compute_sector_index(analysis_results: List) -> Dict:
             "details": {}
         }
     
+    # Never average historical scalar scores with new equal-weight direction votes.
+    r2 = [r for r in analysis_results if getattr(r, "prompt_version", "") == R2_VERSION]
+    direction_only = bool(r2)
+    analysis_results = r2 or analysis_results
     total = len(analysis_results)
 
     spam_posts = [r for r in analysis_results if getattr(r, "content_type", "") == "spam" or r.level == "垃圾帖"]
     news_posts = [r for r in analysis_results if getattr(r, "content_type", "") == "news" or r.level == "资讯帖"]
     valid_posts = [r for r in analysis_results if r not in spam_posts and r not in news_posts]
+    if direction_only:
+        valid_posts = [r for r in valid_posts if r.sentiment_source == "llm"
+                       and r.sentiment_label in {"positive", "neutral", "negative"}]
     source_counts = {}
     by_platform = {}
     for item in valid_posts:
@@ -90,13 +110,13 @@ def compute_sector_index(analysis_results: List) -> Dict:
         source_counts[platform] = source_counts.get(platform, 0) + 1
         by_platform.setdefault(platform, []).append(item)
 
-    llm_profile = _compute_llm_profile(valid_posts)
+    llm_profile = _compute_llm_profile(valid_posts, direction_only=direction_only)
 
     index = llm_profile["market_sentiment_index"]
 
     platform_breakdown = {}
     for platform, items in sorted(by_platform.items()):
-        profile = _compute_llm_profile(items)
+        profile = _compute_llm_profile(items, direction_only=direction_only)
         platform_breakdown[platform] = {
             "index": profile["market_sentiment_index"],
             "valid_posts": len(items),
@@ -105,16 +125,20 @@ def compute_sector_index(analysis_results: List) -> Dict:
     platform_values = [v["index"] for v in platform_breakdown.values() if v["llm_profile"]["has_sentiment_data"]]
     platform_divergence = round(max(platform_values) - min(platform_values), 1) if len(platform_values) >= 2 else None
     
+    interpretation = interpret_sentiment(index, llm_profile["has_sentiment_data"])
+    if direction_only and valid_posts:
+        interpretation = "偏正面" if index >= 15 else "偏负面" if index <= -15 else "中性"
     return {
         "index": index,
-        "interpretation": interpret_sentiment(index, llm_profile["has_sentiment_data"]),
+        "interpretation": interpretation,
         "details": {
             "total_posts": total,
             "valid_posts": len(valid_posts),
             "opinion_posts": len(valid_posts),
             "news_posts": len(news_posts),
             "spam_posts": len(spam_posts),
-            "index_method": "llm-market-sentiment-v1",
+            "skipped_posts": len(news_posts) + len(spam_posts),
+            "index_method": R2_VERSION if direction_only else "llm-market-sentiment-v1",
             "source_counts": source_counts,
             "platform_breakdown": platform_breakdown,
             "platform_divergence": platform_divergence,
@@ -344,7 +368,8 @@ def get_dashboard_data() -> Dict:
         for sector, data in r.get("sectors", {}).items():
             if (
                 sector in sector_history
-                and data.get("details", {}).get("index_method") == "llm-market-sentiment-v1"
+                and data.get("details", {}).get("index_method") in {"llm-market-sentiment-v1", R2_VERSION}
+                and data["details"].get("llm_profile", {}).get("has_sentiment_data", True)
             ):
                 sector_history[sector].append({
                     "date": r["date"],

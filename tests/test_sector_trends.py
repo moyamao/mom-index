@@ -1,13 +1,13 @@
 from datetime import date, timedelta
 import unittest
-from unittest.mock import patch
 
 from analyzer.sector_trends import add_sector_trends
+from runtime_config import R2_VERSION
 from scripts.web_server import _apply_latest_model_snapshot
 from storage.collection_health import build_collection_health
 from storage.mysql_store import build_model_daily_snapshots
 
-MODEL = "local-consensus-cloud"
+MODEL = "mini-14b"
 
 
 def stamp(i):
@@ -34,6 +34,18 @@ def series(items, coverage):
 
 
 class SectorTrendsTest(unittest.TestCase):
+    def test_r2_windows_restart_at_the_method_change(self):
+        items = rows(0, 10, -.6)
+        for day in range(1, 8):
+            items += rows(day, 10, 1, 0, "weibo" if day % 2 else "xueqiu",
+                          prompt_version=R2_VERSION, sentiment_label="positive")
+        history = series(items, health(8))
+        for length in (3, 7):
+            key = f"trend{length}"
+            self.assertIsNone(history[length - 1][key]["index"])
+            self.assertIn("切换 R2", history[length - 1][key]["reason"])
+            self.assertEqual(history[length][key]["index"], 100)
+
     def test_pool_uses_unrounded_post_weights_including_neutral_and_excluding_news(self):
         items = (rows(0, 1, -1, 0) + rows(1, 9, 0, 0.5, "xueqiu") + rows(2, 20, .75) +
                  rows(2, 50, -1, platform="xiaohongshu"))
@@ -94,12 +106,11 @@ class SectorTrendsTest(unittest.TestCase):
         self.assertEqual(records[-1]["trend3"]["post_count"], 30)
         self.assertEqual(records[-1]["trend3"]["index"], 3.3)
 
-    def test_pending_final_and_no_cross_gap_delta(self):
+    def test_pending_mini_and_no_cross_gap_delta(self):
         dashboard = {"collection_health":health(3)}
-        comparison = {"profiles":[{"profile":"macbook-27b"}]}
         data = {MODEL:[{"date":stamp(0), "sectors":{"storage":{}}}],
                 "macbook-27b":[{"date":stamp(2),"sectors":{"storage":{}}}]}
-        _apply_latest_model_snapshot(dashboard, comparison, data, {})
+        _apply_latest_model_snapshot(dashboard, data, {})
         self.assertTrue(dashboard["latest"]["pending"])
         self.assertEqual(dashboard["latest"]["profile"], MODEL)
         self.assertEqual(dashboard["latest"]["sectors"], {})
@@ -107,5 +118,5 @@ class SectorTrendsTest(unittest.TestCase):
         for previous_day, ok in [(stamp(0),True),(stamp(1), False)]:
             history = {MODEL:{"storage":[dict(date=previous_day,index=-2,day_ok=ok),
                                         dict(date=stamp(2),index=3,day_ok=True)]}}
-            _apply_latest_model_snapshot(dashboard, comparison, data, history)
+            _apply_latest_model_snapshot(dashboard, data, history)
             self.assertIsNone(dashboard["latest_changes"]["storage"]["delta"])

@@ -73,7 +73,7 @@ body {
 .date-nav button:disabled { opacity: .5; cursor: wait; }
 .filters-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.5fr);
   gap: 12px;
 }
 .filter-item label {
@@ -251,12 +251,6 @@ body {
 .fold-body {
   padding: 0 14px 14px;
 }
-.section-title {
-  margin-top: 14px;
-  margin-bottom: 8px;
-  color: #94a3b8;
-  font-size: 12px;
-}
 .signal-list {
   display: flex;
   flex-wrap: wrap;
@@ -280,44 +274,19 @@ body {
   line-height: 1.7;
   font-size: 14px;
 }
-.model-results {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 14px;
-}
 .model-result {
+  margin-top: 14px;
   background: rgba(15,23,42,0.48);
   border: 1px solid #334155;
   border-left: 3px solid #38bdf8;
   border-radius: 9px;
   padding: 9px 11px;
 }
-.model-result.fallback { border-left-color: #f59e0b; }
 .model-result-line { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
 .model-result-name { min-width:100px;font-size:13px;font-weight:750;color:#f8fafc; }
 .model-result-engine { color:#64748b;font-size:11px; }
 .model-value { color:#cbd5e1;font-size:12px;white-space:nowrap; }
 .model-value strong { color:#f8fafc; }
-.model-reasoning-fold { margin-top:5px;color:#64748b;font-size:11px; }
-.model-reasoning-fold summary { cursor:pointer;display:inline;color:#94a3b8; }
-.model-reasoning-fold div { padding-top:5px;line-height:1.55;color:#94a3b8; }
-.cloud-verdict {
-  margin-top: 14px;
-  border: 1px solid rgba(96,165,250,0.55);
-  border-left: 4px solid #60a5fa;
-  border-radius: 11px;
-  padding: 12px 14px;
-  background: rgba(30,64,175,0.12);
-}
-.cloud-verdict-head { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px; }
-.cloud-verdict-title { color:#dbeafe;font-size:14px;font-weight:750; }
-.cloud-verdict-model { color:#93c5fd;font-size:11px; }
-.cloud-verdict-reason { color:#bfdbfe;font-size:12px;margin-bottom:8px; }
-.cloud-verdict-values { display:flex;gap:8px;flex-wrap:wrap; }
-.cloud-verdict-value { color:#cbd5e1;font-size:12px;background:rgba(15,23,42,0.38);padding:5px 8px;border-radius:7px; }
-.cloud-verdict-value strong { color:#f8fafc; }
-.cloud-verdict-note { color:#bfdbfe;font-size:12px;line-height:1.6;margin-top:8px; }
 .empty, .loading {
   text-align: center;
   color: #94a3b8;
@@ -344,7 +313,7 @@ body {
 <body>
 <div class="header">
   <h1>帖子明细</h1>
-  <div class="subtitle">同一帖子并列查看 14B / 27B 的情绪、仓位、预期与判定理由</div>
+  <div class="subtitle">Mac mini · 14B R2 只判定情绪归属和方向。跳过的帖子不计入指数，旧版记录保留原判定。</div>
   <div class="header-links">
     <a class="jump-link" href="dashboard.html">返回总览</a>
   </div>
@@ -376,16 +345,12 @@ body {
         <select id="level-filter"></select>
       </div>
       <div class="filter-item">
-        <label>意图</label>
+        <label id="classification-label" for="intent-filter">情绪方向</label>
         <select id="intent-filter"></select>
       </div>
       <div class="filter-item">
-        <label>模型覆盖</label>
-        <select id="model-filter"></select>
-      </div>
-      <div class="filter-item">
         <label>搜索</label>
-        <input id="search-input" type="text" placeholder="标题 / 内容 / 作者 / 关键词">
+        <input id="search-input" type="text" placeholder="标题 / 内容 / 作者 / 关键词 / 理由">
       </div>
     </div>
   </div>
@@ -412,9 +377,12 @@ const SECTOR_NAMES = {
   storage: '存储',
 };
 
-const CONTENT_TYPES = ['opinion', 'news', 'spam'];
+const CONTENT_NAMES = {opinion: '个人观点', news: '资讯', spam: '无效'};
+const R2_TYPES = {opinion: '有效观点', news: '仅计数', spam: '无关'};
+const DIRECTIONS = {positive: '正面', negative: '负面', neutral: '中性', skip: '跳过'};
+const OWNERS = {author:'作者本人', other:'他人或引述', market:'市场群体', unrelated:'与目标投资无关', none:'无明确情绪'};
+const SENTIMENT_NAMES = {fear: '恐慌', greed: '贪婪', neutral: '中性', mixed: '混合'};
 const INTENT_NAMES = {
-  all: '全部',
   buy: '买入',
   add: '加仓',
   hold: '持有',
@@ -425,7 +393,6 @@ const INTENT_NAMES = {
 };
 
 let allItems = [];
-let modelProfiles = [];
 let loadedDate = '';
 let loadSequence = 0;
 
@@ -437,11 +404,11 @@ function el(id) {
   return document.getElementById(id);
 }
 
-function fmtSentiment(score) {
-  const n = Number(score || 0);
-  if (n >= 0.5) return `贪婪 ${n}`;
-  if (n <= -0.5) return `恐惧 ${n}`;
-  return `中性 ${n}`;
+function miniPosts(items) {
+  return items.flatMap(({analyses, ...post}) => {
+    const analysis = (analyses || []).find(a => a.profile === 'mini-14b' && a.analysis_engine === 'llm');
+    return analysis ? [{...post, analysis}] : [];
+  });
 }
 
 function intentBadge(intent) {
@@ -505,27 +472,22 @@ function renderContent(item) {
   `;
 }
 
-function buildSelectOptions(select, values, allLabel = '全部') {
+function buildSelectOptions(select, values, labels, allLabel) {
   select.innerHTML = [`<option value="all">${allLabel}</option>`]
-    .concat(values.map(value => `<option value="${value}">${value}</option>`))
+    .concat(values.map(value => `<option value="${escapeHtml(value)}">${escapeHtml(labels[value] || value)}</option>`))
     .join('');
 }
 
-function renderSummary(items) {
-  const counts = items.reduce((acc, item) => {
-    acc[item.platform] = (acc[item.platform] || 0) + 1;
-    return acc;
-  }, {});
-  const shared = items.filter(item => item.model_count >= modelProfiles.length && modelProfiles.length > 1).length;
+function renderSummary(items, platforms) {
   const chips = [
-    `<span class="summary-chip">总帖子 ${items.length}</span>`,
-    `<span class="summary-chip">共同成功判定 ${shared}</span>`,
-    `<span class="summary-chip">模型 ${modelProfiles.join(' / ') || '暂无'}</span>`,
-    ...Object.entries(counts || {}).sort((a, b) => b[1] - a[1]).map(
-      ([platform, count]) => `<span class="summary-chip">${PLATFORM_NAMES[platform] || platform} ${count}</span>`
+    `<span class="summary-chip">已判定 ${items.length} 帖</span>`,
+    ...platforms.map(
+      ([platform, count]) => `<span class="summary-chip">${escapeHtml(PLATFORM_NAMES[platform] || platform)} ${count}</span>`
     )
   ];
-  el('summary').innerHTML = `<div class="summary-row">${chips.join('')}</div>`;
+  el('summary').innerHTML = `
+    <div class="subtitle" style="margin-bottom:12px">北京时间 ${escapeHtml(loadedDate || '未知')}。跨午夜批次中凌晨发布的帖子归前一报告日，仍显示原始发布时间。</div>
+    <div class="summary-row">${chips.join('')}</div>`;
 }
 
 function currentFilters() {
@@ -534,7 +496,6 @@ function currentFilters() {
     sector: el('sector-filter').value,
     contentType: el('level-filter').value,
     intent: el('intent-filter').value,
-    model: el('model-filter').value,
     q: el('search-input').value.trim().toLowerCase(),
   };
 }
@@ -544,15 +505,13 @@ function filterItems(items) {
   return items.filter(item => {
     if (f.platform !== 'all' && item.platform !== f.platform) return false;
     if (f.sector !== 'all' && item.sector !== f.sector) return false;
-    const analyses = item.analyses || [];
-    if (f.contentType !== 'all' && !analyses.some(a => a.content_type === f.contentType)) return false;
-    if (f.intent !== 'all' && !analyses.some(a => a.intent === f.intent)) return false;
-    if (f.model === 'both' && item.model_count < modelProfiles.length) return false;
-    if (f.model !== 'all' && f.model !== 'both' && !analyses.some(a => a.profile === f.model && a.analysis_engine === 'llm')) return false;
+    const analysis = item.analysis;
+    if (f.contentType !== 'all' && analysis.content_type !== f.contentType) return false;
+    if (f.intent !== 'all' && (analysis.direction_only ? analysis.emotion : analysis.intent) !== f.intent) return false;
     if (f.q) {
       const hay = [
         item.title, item.content, item.author, item.keyword,
-        ...analyses.flatMap(a => [a.profile, a.model_name, a.reasoning]),
+        analysis.reasoning,
       ].join(' ').toLowerCase();
       if (!hay.includes(f.q)) return false;
     }
@@ -563,107 +522,46 @@ function filterItems(items) {
 const POSITION_NAMES = {holding:'持有', trapped:'被套', none:'空仓', exited:'已退出', unknown:'未知'};
 const OUTLOOK_NAMES = {bullish:'看涨', bearish:'看跌', sideways:'震荡', unknown:'未知'};
 const EMOTION_TAG_NAMES = {anxiety:'焦虑', anger:'愤怒', excitement:'兴奋', optimism:'乐观', pessimism:'悲观', disappointment:'失望', regret:'后悔', sarcasm:'嘲讽', calm:'平静'};
-const DISAGREEMENT_NAMES = {
-  content_type: '内容类型', sentiment_label: '情绪方向', sentiment_score: '情绪分数',
-  intent: '交易意图', position_status: '仓位状态', market_outlook: '走势预期',
-  missing_valid_27b: '27B未能有效判定',
-};
-
-const VERDICT_SOURCES = {
-  cloud_adjudication: '云端裁决', cloud_after_27b_failure: '27B失败·云端接管',
-  stored_agreement_27b: '采用27B',
-  private_local_27b: '仅本地27B · 待复核', private_local_14b: '仅本地14B · 待复核',
-};
 
 function renderAnalysis(analysis) {
-  const isLlm = analysis.analysis_engine === 'llm';
-  const isNews = analysis.content_type === 'news';
-  const score = Math.round(Number(analysis.sentiment_score || 0) * 100);
+  if (analysis.direction_only) {
+    return `<section class="model-result"><div class="model-result-line">
+      <span class="model-result-name">14B R2</span>
+      <span class="model-value">情绪归属 <strong>${escapeHtml(OWNERS[analysis.owner] || '未识别')}</strong></span>
+    </div></section>`;
+  }
+  const emotions = (analysis.emotion_tags || []).map(tag => EMOTION_TAG_NAMES[tag] || tag).join('、');
   return `
-    <section class="model-result ${isLlm ? '' : 'fallback'}">
+    <section class="model-result">
       <div class="model-result-line">
-        <span class="model-result-name">${escapeHtml(analysis.profile === 'local-consensus-cloud' ? '生产最终结果' : analysis.profile)}</span>
-        <span class="badge ${isLlm ? 'level' : 'intent-neutral'}">${isLlm ? 'LLM' : '规则回退'}</span>
-        ${analysis.adjudication_source ? `<span class="badge sector">${escapeHtml(VERDICT_SOURCES[analysis.adjudication_source] || analysis.adjudication_source)}</span>` : ''}
-        <span class="model-value">类别 <strong>${isNews ? '资讯' : analysis.content_type === 'spam' ? '无效' : '观点'}</strong></span>
-        <span class="model-value">情绪 <strong>${isNews ? '不参与' : `${score >= 0 ? '+' : ''}${score}`}</strong></span>
-        <span class="model-value">具体情绪 <strong>${isNews ? '不参与' : (analysis.emotion_tags || []).map(tag => EMOTION_TAG_NAMES[tag] || tag).join('、') || '未识别'}</strong></span>
-        <span class="model-value">意图 <strong>${escapeHtml(INTENT_NAMES[analysis.intent] || '观望')}</strong></span>
-        <span class="model-value">仓位 <strong>${escapeHtml(POSITION_NAMES[analysis.position_status] || '未知')}</strong></span>
-        <span class="model-value">预期 <strong>${escapeHtml(OUTLOOK_NAMES[analysis.market_outlook] || '未知')}</strong></span>
-        <span class="model-result-engine">置信度 ${Number(analysis.sentiment_confidence || 0).toFixed(2)}</span>
+        <span class="model-result-name">Mac mini 判定</span>
+        ${analysis.content_type === 'opinion' ? `
+          <span class="model-value">具体情绪 <strong>${escapeHtml(emotions || '未识别')}</strong></span>
+          <span class="model-value">仓位 <strong>${escapeHtml(POSITION_NAMES[analysis.position_status] || '未知')}</strong></span>
+          <span class="model-value">预期 <strong>${escapeHtml(OUTLOOK_NAMES[analysis.market_outlook] || '未知')}</strong></span>
+        ` : ''}
+        ${Number.isFinite(analysis.sentiment_confidence) ? `<span class="model-result-engine">置信度 ${analysis.sentiment_confidence.toFixed(2)}</span>` : ''}
       </div>
-      ${analysis.reasoning ? `<details class="model-reasoning-fold"><summary>查看判定理由</summary><div>${escapeHtml(analysis.reasoning)}</div></details>` : ''}
-    </section>`;
-}
-
-function renderCloudVerdict(finalAnalysis) {
-  const source = finalAnalysis?.adjudication_source || '';
-  if (!['cloud_adjudication', 'cloud_after_27b_failure'].includes(source)) return '';
-  const audit = finalAnalysis.adjudication || {};
-  const cloud = audit.cloud || {};
-  const decision = cloud.decision || finalAnalysis;
-  const disagreements = (audit.disagreements || []).map(
-    field => DISAGREEMENT_NAMES[field] || field
-  );
-  const contentType = decision.content_type === 'news' ? '资讯'
-    : decision.content_type === 'spam' ? '无效' : '观点';
-  const score = Math.round(Number(decision.sentiment_score || 0) * 100);
-  const isNews = decision.content_type === 'news';
-  const emotions = (decision.emotion_tags || []).map(tag => EMOTION_TAG_NAMES[tag] || tag).join('、') || '未识别';
-  const reason = decision.reasoning || finalAnalysis.reasoning || '';
-  return `
-    <section class="cloud-verdict">
-      <div class="cloud-verdict-head">
-        <span class="cloud-verdict-title">云端 LLM 最终裁决</span>
-        <span class="badge level">已采用为生产结果</span>
-        <span class="cloud-verdict-model">${escapeHtml(cloud.model || '云端模型')}</span>
-      </div>
-      <div class="cloud-verdict-reason">触发原因：${escapeHtml(disagreements.join('、') || (source === 'cloud_after_27b_failure' ? '27B判定失败' : '本地模型重大分歧'))}</div>
-      <div class="cloud-verdict-values">
-        <span class="cloud-verdict-value">类别 <strong>${contentType}</strong></span>
-        <span class="cloud-verdict-value">情绪 <strong>${isNews ? '不参与' : `${score >= 0 ? '+' : ''}${score}`}</strong></span>
-        <span class="cloud-verdict-value">具体情绪 <strong>${isNews ? '不参与' : escapeHtml(emotions)}</strong></span>
-        <span class="cloud-verdict-value">意图 <strong>${escapeHtml(INTENT_NAMES[decision.intent] || '观望')}</strong></span>
-        <span class="cloud-verdict-value">仓位 <strong>${escapeHtml(POSITION_NAMES[decision.position_status] || '未知')}</strong></span>
-        <span class="cloud-verdict-value">预期 <strong>${escapeHtml(OUTLOOK_NAMES[decision.market_outlook] || '未知')}</strong></span>
-        <span class="cloud-verdict-value">置信度 <strong>${Number(decision.confidence ?? finalAnalysis.sentiment_confidence ?? 0).toFixed(2)}</strong></span>
-      </div>
-      ${reason ? `<div class="cloud-verdict-note">判定理由：${escapeHtml(reason)}</div>` : ''}
+      <div class="reasoning">判定理由　${escapeHtml(analysis.reasoning || '暂无记录')}</div>
     </section>`;
 }
 
 function renderPosts(items) {
   const container = el('posts');
   if (!items.length) {
-    container.innerHTML = '<div class="empty">当前筛选条件下没有帖子</div>';
+    container.innerHTML = allItems.length
+      ? '<div class="empty">当前筛选条件下没有帖子</div>'
+      : '<div class="empty">该报告日暂无 Mac mini 判定结果</div>';
     return;
   }
 
   container.innerHTML = items.map(item => {
-    const analyses = item.analyses || [];
-    const finalAnalysis = analyses.find(a => a.profile === 'local-consensus-cloud' && a.analysis_engine === 'llm');
-    const hasCloudVerdict = ['cloud_adjudication', 'cloud_after_27b_failure'].includes(
-      finalAnalysis?.adjudication_source || ''
-    );
-    const comparisonAnalyses = hasCloudVerdict
-      ? analyses.filter(a => a !== finalAnalysis)
-      : analyses;
-    const typeLabels = [...new Set(analyses.map(a => a.content_type === 'news' ? '资讯' : a.content_type === 'spam' ? '无效' : '个人观点'))];
-    const intentLabels = [...new Set(analyses.filter(a => a.content_type !== 'news').map(a => INTENT_NAMES[a.intent] || '观望'))];
-    const scoredAnalyses = analyses.filter(a => a.analysis_engine === 'llm' && a.content_type === 'opinion');
-    const scores = scoredAnalyses.map(a => Number(a.sentiment_score || 0) * 100);
-    const hasDisagreement = scores.length > 1 && (
-      Math.max(...scores) - Math.min(...scores) >= 30 ||
-      (Math.min(...scores) < -15 && Math.max(...scores) > 15)
-    );
-    const averageSentiment = finalAnalysis
-      ? Math.round(Number(finalAnalysis.sentiment_score || 0) * 100)
-      : scoredAnalyses.length && !hasDisagreement
-      ? Math.round(scoredAnalyses.reduce((sum, a) => sum + Number(a.sentiment_score || 0), 0) / scoredAnalyses.length * 100)
-      : null;
-    const sourceLabel = VERDICT_SOURCES[finalAnalysis?.adjudication_source] || '生产最终结果';
-    const averageLabel = finalAnalysis ? sourceLabel : hasDisagreement ? '模型分歧 · 等待裁决' : averageSentiment == null ? '仅计数' : averageSentiment >= 15 ? '贪婪' : averageSentiment <= -15 ? '恐慌' : '中性';
+    const {analysis} = item;
+    const r2 = analysis.direction_only;
+    const opinion = analysis.content_type === 'opinion';
+    const score = opinion && Number.isFinite(analysis.sentiment_score)
+      ? Math.round(analysis.sentiment_score * 100) : null;
+    const scoreLabel = opinion ? SENTIMENT_NAMES[analysis.sentiment_label] || '情绪分值' : '不计入情绪指数';
     return `
     <article class="post-card">
       <div class="post-head">
@@ -672,14 +570,14 @@ function renderPosts(items) {
           <div class="badges">
             <span class="badge platform">${escapeHtml(PLATFORM_NAMES[item.platform] || item.platform)}</span>
             <span class="badge sector">${escapeHtml(SECTOR_NAMES[item.sector] || item.sector)}</span>
-            <span class="badge level">${escapeHtml(typeLabels.join(' / ') || '未分类')}</span>
-            ${intentLabels.length ? `<span class="badge intent-neutral">${escapeHtml(intentLabels.join(' / '))}</span>` : ''}
+            <span class="badge level">${escapeHtml((r2 ? R2_TYPES : CONTENT_NAMES)[analysis.content_type] || '未分类')}</span>
+            ${opinion && !r2 ? `<span class="badge ${intentBadge(analysis.intent)}">${escapeHtml(INTENT_NAMES[analysis.intent] || '未知')}</span>` : ''}
             ${item.keyword ? `<span class="badge sector">关键词: ${escapeHtml(item.keyword)}</span>` : ''}
           </div>
         </div>
         <div class="score-box">
-          <div class="score-main">${!finalAnalysis && hasDisagreement ? '分歧' : averageSentiment == null ? '资讯' : `${averageSentiment >= 0 ? '+' : ''}${averageSentiment}`}</div>
-          <div class="score-sub">${averageLabel}${finalAnalysis || averageSentiment == null || scoredAnalyses.length < 2 ? '' : ' · 本地模型情绪均值'}</div>
+          <div class="score-main">${r2 ? escapeHtml(DIRECTIONS[analysis.emotion] || '—') : score == null ? '—' : `${score > 0 ? '+' : ''}${score}`}</div>
+          <div class="score-sub">${r2 && opinion ? '情绪方向' : escapeHtml(scoreLabel)}</div>
         </div>
       </div>
 
@@ -693,15 +591,11 @@ function renderPosts(items) {
           <div class="meta-value">${escapeHtml(item.source_datetime || item.published_at || item.date || '未知')}</div>
         </div>
         <div class="meta-item"><div class="meta-label">帖子 ID</div><div class="meta-value">${escapeHtml(item.post_id || '未知')}</div></div>
-        <div class="meta-item"><div class="meta-label">判定覆盖</div><div class="meta-value">${(item.analyses || []).map(a => `${escapeHtml(a.profile)}(${a.analysis_engine === 'llm' ? 'LLM' : '回退'})`).join(' / ')}</div></div>
+        <div class="meta-item"><div class="meta-label">提示词版本</div><div class="meta-value">${escapeHtml(analysis.prompt_version || '未知')}</div></div>
       </div>
 
       ${renderContent(item)}
-
-      ${renderCloudVerdict(finalAnalysis)}
-
-      <div class="section-title">${hasCloudVerdict ? '14B / 27B 本地模型对照（生产最终结果见上方云端裁决）' : '小模型 / 27B / 生产最终结果对照'} · 情绪范围 -100 至 +100</div>
-      <div class="model-results">${comparisonAnalyses.map(renderAnalysis).join('')}</div>
+      ${renderAnalysis(analysis)}
     </article>
   `}).join('');
 }
@@ -719,6 +613,7 @@ function shiftDay(day, offset) {
 function loadDate(day = '') {
   if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) day = '';
   const sequence = ++loadSequence;
+  allItems = [];
   el('summary').innerHTML = '<div class="loading">加载中...</div>';
   el('posts').innerHTML = '<div class="loading">加载中...</div>';
   document.querySelectorAll('.date-nav button').forEach(button => { button.disabled = true; });
@@ -735,27 +630,22 @@ function loadDate(day = '') {
     else pageUrl.searchParams.delete('date');
     window.history.replaceState(null, '', pageUrl);
     applySectorCatalog(data.sector_catalog);
-    allItems = data.items || [];
-    modelProfiles = data.profiles || [];
-    renderSummary(allItems);
-    el('summary').insertAdjacentHTML('afterbegin', `<div class="subtitle" style="margin-bottom:12px">报告日期：北京时间 ${escapeHtml(data.comparison_date || '未知')}。跨午夜完成的采集批次中凌晨发布的帖子归前一报告日，原始发布时间仍如实显示。展示小模型、27B与生产最终结果；有云端裁决时以生产最终结果为准。</div>`);
-
+    allItems = miniPosts(data.items || []);
     const platformCounts = allItems.reduce((acc, item) => {
       acc[item.platform] = (acc[item.platform] || 0) + 1;
       return acc;
     }, {});
 
-    buildSelectOptions(el('platform-filter'), Object.keys(platformCounts).map(
-      key => key
-    ).sort((a, b) => (platformCounts[b] || 0) - (platformCounts[a] || 0)), '全部平台');
-    buildSelectOptions(el('sector-filter'), [...new Set(allItems.map(item => item.sector))], '全部板块');
-    el('level-filter').innerHTML = '<option value="all">全部类型</option><option value="opinion">个人观点</option><option value="news">资讯</option><option value="spam">无效</option>';
-    el('intent-filter').innerHTML = Object.entries(INTENT_NAMES).map(
-      ([value, label]) => `<option value="${value}">${label}</option>`
-    ).join('');
-    el('model-filter').innerHTML = '<option value="all">全部帖子</option>'
-      + (modelProfiles.length > 1 ? '<option value="both">两个模型均成功</option>' : '')
-      + modelProfiles.map(profile => `<option value="${escapeHtml(profile)}">${escapeHtml(profile)} 成功</option>`).join('');
+    const platforms = Object.entries(platformCounts).sort((a, b) => b[1] - a[1]);
+    renderSummary(allItems, platforms);
+    buildSelectOptions(el('platform-filter'), platforms.map(([code]) => code), PLATFORM_NAMES, '全部平台');
+    buildSelectOptions(el('sector-filter'), [...new Set(allItems.map(item => item.sector))], SECTOR_NAMES, '全部板块');
+    const r2 = allItems.some(item => item.analysis.direction_only);
+    const types = r2 ? R2_TYPES : CONTENT_NAMES;
+    const labels = r2 ? DIRECTIONS : INTENT_NAMES;
+    el('classification-label').textContent = r2 ? '情绪方向' : '意图';
+    buildSelectOptions(el('level-filter'), Object.keys(types), types, '全部类型');
+    buildSelectOptions(el('intent-filter'), Object.keys(labels), labels, r2 ? '全部方向' : '全部意图');
 
     rerender();
   })
@@ -773,7 +663,7 @@ el('post-date').addEventListener('change', event => loadDate(event.target.value)
 el('previous-day').addEventListener('click', () => { if (loadedDate) loadDate(shiftDay(loadedDate, -1)); });
 el('next-day').addEventListener('click', () => { if (loadedDate) loadDate(shiftDay(loadedDate, 1)); });
 el('latest-day').addEventListener('click', () => loadDate());
-['platform-filter', 'sector-filter', 'level-filter', 'intent-filter', 'model-filter'].forEach(id => {
+['platform-filter', 'sector-filter', 'level-filter', 'intent-filter'].forEach(id => {
   el(id).addEventListener('change', rerender);
 });
 el('search-input').addEventListener('input', rerender);

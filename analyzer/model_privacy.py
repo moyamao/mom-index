@@ -19,8 +19,8 @@ class PrivateEndpointError(ValueError):
     pass
 
 
-def request_options(platform, base_url):
-    if cloud_allowed(platform):
+def request_options(platform, base_url, *, local_only=False):
+    if not local_only and cloud_allowed(platform):
         return {}
     endpoint = urlsplit(base_url)
     host = endpoint.hostname or ""
@@ -32,5 +32,7 @@ def request_options(platform, base_url):
     else:
         local = True
     if not local or endpoint.scheme not in {"http", "https"}:
+        if local_only:
+            raise PrivateEndpointError("生产分析仅允许 Mac mini 本机模型，请检查本机服务配置和 QWEN_BASE_URL")
         raise PrivateEndpointError("微信正文仅允许发送到本机模型；未外发")
     return {"allow_redirects": False, "proxies": {"http": "", "https": "", "all": ""}}

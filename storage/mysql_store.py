@@ -25,6 +25,7 @@ import re
 from types import SimpleNamespace
 from typing import Dict, Iterable, List, Optional
 from post_identity import canonical_url as _canonical_url
+from runtime_config import PRODUCTION_PROFILE, R2_VERSION
 
 import pymysql
 from post_time import beijing_now, normalize_social_datetime, report_day
@@ -1023,6 +1024,7 @@ def _to_analysis_like(row: Dict) -> SimpleNamespace:
         sentiment_confidence=(1.0 if row.get("sentiment_confidence") is None or
                              (legacy and not row.get("sentiment_confidence")) else float(row["sentiment_confidence"])),
         sentiment_source="llm" if engine == "llm" else engine,
+        prompt_version=row.get("prompt_version", ""),
         intent=row.get("intent", "") or "neutral",
         intent_strength=float(row.get("intent_strength") or 0),
         position_status=row.get("position_status", "unknown") or "unknown",
@@ -1057,146 +1059,81 @@ def _week_start(day: date) -> str:
     return monday.isoformat()
 
 
-def fetch_keyword_history(profile: Optional[str] = None) -> Dict[str, Dict]:
-    """
-    从 MySQL 回捞关键词历史，输出日线/周线。
-    依赖 mom_index_posts.raw_json 里的 keyword 字段，以及 analysis 表里的情绪结果。
-    """
-    if not mysql_enabled():
-        return {}
+def fetch_keyword_history() -> Dict[str, Dict]:
+    return build_keyword_history(fetch_production_rows())
 
-    conn = _connect()
-    try:
-        with conn.cursor() as cur:
-            _ensure_tables(cur)
-            if not profile:
-                from analyzer.llm_sentiment import llm_profile
-                profile = llm_profile()
-            cur.execute(
-                """
-                SELECT
-                    p.sector,
-                    p.post_id,
-                    p.title,
-                    p.post_date,
-                    p.post_datetime,
-                    r.run_at AS source_run_at,
-                    p.raw_json,
-                    a.level,
-                    a.analysis_profile,
-                    a.newbie_score,
-                    a.sentiment_score,
-                    a.sentiment_label,
-                    a.emotion_tags_json,
-                    a.sentiment_confidence,
-                    a.intent,
-                    a.intent_strength,
-                    a.position_status,
-                    a.market_outlook,
-                    a.content_type,
-                    a.analysis_engine
-                FROM mom_index_posts p
-                INNER JOIN mom_index_analysis a
-                    ON a.run_id = p.run_id
-                   AND a.sector = p.sector
-                   AND a.post_id = p.post_id
-                   AND a.platform = p.platform
-                INNER JOIN mom_index_runs r ON r.id = p.run_id
-                WHERE a.analysis_profile = %s
-                ORDER BY p.post_datetime ASC, p.id ASC
-                """,
-                (profile,),
-            )
-            rows = cur.fetchall()
 
-        from analyzer.index_calculator import compute_sector_index
+def build_keyword_history(rows) -> Dict[str, Dict]:
+    """Use the same unique Mac mini results as the sector cards."""
+    from analyzer.index_calculator import compute_sector_index
 
-        daily_groups: Dict[str, Dict[str, Dict[str, List]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-        weekly_groups: Dict[str, Dict[str, Dict[str, List]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-        keyword_post_keys: Dict[str, Dict[str, set]] = defaultdict(lambda: defaultdict(set))
-        seen_daily_keys = set()
-        seen_weekly_keys = set()
+    daily_groups: Dict[str, Dict[str, Dict[str, List]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    weekly_groups: Dict[str, Dict[str, Dict[str, List]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    keyword_post_keys: Dict[str, Dict[str, set]] = defaultdict(lambda: defaultdict(set))
+    for row in rows:
+        if row.get("analysis_profile") != PRODUCTION_PROFILE or row.get("analysis_engine") != "llm":
+            continue
+        keyword = (row.get("keyword") or "").strip()
+        sector = row["sector"]
+        day = _row_day(row)
+        if not keyword or not day:
+            continue
+        analysis_like = _to_analysis_like(row)
+        daily_groups[sector][keyword][day.isoformat()].append(analysis_like)
+        weekly_groups[sector][keyword][_week_start(day)].append(analysis_like)
+        keyword_post_keys[sector][keyword].add((row["platform"], row["post_id"]))
 
-        for row in rows:
-            try:
-                raw_json = json.loads(row.get("raw_json") or "{}")
-            except json.JSONDecodeError:
-                raw_json = {}
+    result: Dict[str, Dict] = {}
+    for sector, keyword_map in keyword_post_keys.items():
+        sorted_keywords = sorted(
+            keyword_map.keys(),
+            key=lambda kw: (len(keyword_post_keys[sector][kw]), kw),
+            reverse=True,
+        )
+        result[sector] = {
+            "analysis_profile": PRODUCTION_PROFILE,
+            "keywords": sorted_keywords,
+            "daily": {},
+            "weekly": {},
+        }
 
-            keyword = (raw_json.get("keyword") or "").strip()
-            sector = (row.get("sector") or "").strip()
-            if not keyword or not sector:
-                continue
+        for keyword in sorted_keywords:
+            daily_records = []
+            for day_key, items in sorted(daily_groups[sector][keyword].items()):
+                index_data = compute_sector_index(items)
+                profile = index_data["details"]["llm_profile"]
+                if not profile["has_sentiment_data"]:
+                    continue
+                daily_records.append(
+                    {
+                        "date": day_key,
+                        "index": index_data["index"],
+                        "post_count": profile["analyzed_posts"] if profile.get("direction_only") else len(items),
+                        "direction_only": bool(profile.get("direction_only")),
+                        "newbie_posts": index_data["details"].get("newbie_posts", 0),
+                    }
+                )
 
-            day = _row_day(row) or _parse_post_day(row.get("post_datetime"), row.get("post_date", ""))
-            if day is None:
-                continue
+            weekly_records = []
+            for week_key, items in sorted(weekly_groups[sector][keyword].items()):
+                index_data = compute_sector_index(items)
+                profile = index_data["details"]["llm_profile"]
+                if not profile["has_sentiment_data"]:
+                    continue
+                weekly_records.append(
+                    {
+                        "week": week_key,
+                        "index": index_data["index"],
+                        "post_count": profile["analyzed_posts"] if profile.get("direction_only") else len(items),
+                        "direction_only": bool(profile.get("direction_only")),
+                        "newbie_posts": index_data["details"].get("newbie_posts", 0),
+                    }
+                )
 
-            post_key = str(row.get("post_id") or row.get("title") or "").strip()
-            if not post_key:
-                continue
+            result[sector]["daily"][keyword] = daily_records
+            result[sector]["weekly"][keyword] = weekly_records
 
-            analysis_like = _to_analysis_like(row)
-            day_key = day.isoformat()
-            week_key = _week_start(day)
-
-            daily_dedupe_key = (sector, keyword, day_key, post_key)
-            if daily_dedupe_key not in seen_daily_keys:
-                seen_daily_keys.add(daily_dedupe_key)
-                daily_groups[sector][keyword][day_key].append(analysis_like)
-
-            weekly_dedupe_key = (sector, keyword, week_key, post_key)
-            if weekly_dedupe_key not in seen_weekly_keys:
-                seen_weekly_keys.add(weekly_dedupe_key)
-                weekly_groups[sector][keyword][week_key].append(analysis_like)
-
-            keyword_post_keys[sector][keyword].add((day_key, post_key))
-
-        result: Dict[str, Dict] = {}
-        for sector, keyword_map in keyword_post_keys.items():
-            sorted_keywords = sorted(
-                keyword_map.keys(),
-                key=lambda kw: (len(keyword_post_keys[sector][kw]), kw),
-                reverse=True,
-            )
-            result[sector] = {
-                "analysis_profile": profile,
-                "keywords": sorted_keywords,
-                "daily": {},
-                "weekly": {},
-            }
-
-            for keyword in sorted_keywords:
-                daily_records = []
-                for day_key, items in sorted(daily_groups[sector][keyword].items()):
-                    index_data = compute_sector_index(items)
-                    daily_records.append(
-                        {
-                            "date": day_key,
-                            "index": index_data["index"],
-                            "post_count": len(items),
-                            "newbie_posts": index_data["details"].get("newbie_posts", 0),
-                        }
-                    )
-
-                weekly_records = []
-                for week_key, items in sorted(weekly_groups[sector][keyword].items()):
-                    index_data = compute_sector_index(items)
-                    weekly_records.append(
-                        {
-                            "week": week_key,
-                            "index": index_data["index"],
-                            "post_count": len(items),
-                            "newbie_posts": index_data["details"].get("newbie_posts", 0),
-                        }
-                    )
-
-                result[sector]["daily"][keyword] = daily_records
-                result[sector]["weekly"][keyword] = weekly_records
-
-        return result
-    finally:
-        conn.close()
+    return result
 
 
 MODEL_SECTOR_ORDER = ("nasdaq", "gold", "cpo", "semiconductor", "storage")
@@ -1398,9 +1335,8 @@ def _disagreement_keys(rows_by_profile: Dict[str, List[Dict]], target_day: Optio
 
 def _weighted_analysis(row: Dict, disagreement_keys: set) -> SimpleNamespace:
     item = _to_analysis_like(row)
-    # 本地原始模型对尚未解决的分歧降权；生产 profile 已采用27B或云端裁决，
-    # 最终结果不应再次因为曾经存在分歧而受到惩罚。
-    is_production_final = row.get("analysis_profile") == "local-consensus-cloud"
+    # Production is independent of all historical comparison runs.
+    is_production_final = row.get("analysis_profile") in {PRODUCTION_PROFILE, "local-consensus-cloud"}
     is_disagreement = (_row_day(row), _analysis_key(row)) in disagreement_keys
     item.disagreement_weight = 0.25 if is_disagreement and not is_production_final else 1.0
     return item
@@ -1467,108 +1403,82 @@ def fetch_model_comparison() -> Dict:
 
 
 def fetch_production_summary() -> Dict:
-    """Return coverage and final-source metrics for the three-stage model pipeline."""
+    """Count each Mac mini post once. A later failed attempt cannot erase success."""
     if not mysql_enabled():
         return {}
-    profiles = ("mini-14b", "macbook-27b", "local-consensus-cloud")
     conn = _connect()
     try:
         with conn.cursor() as cur:
             _ensure_tables(cur)
             cur.execute("SELECT COUNT(*) AS n FROM mom_index_post_catalog")
             collected = int(cur.fetchone()["n"])
-            rows_by_profile = {}
-            llm_keys_by_profile = {}
-            latest_by_profile = {}
-            source_by_key = {}
-            review_keys = set()
-            for profile in profiles:
-                cur.execute(
-                    """SELECT id,sector,platform,post_id,content_hash,created_at,analysis_engine,
-                              adjudication_source,adjudication_json
-                       FROM mom_index_analysis
-                       WHERE analysis_profile=%s AND analysis_engine IN ('llm','insufficient','llm_failed')
-                       ORDER BY id DESC""",
-                    (profile,),
-                )
-                keys = set()
-                llm_keys = set()
-                latest = None
-                for row in cur.fetchall():
-                    key = _analysis_key(row)
-                    if not key or key in keys:
-                        continue
-                    keys.add(key)
-                    if row.get("analysis_engine") == "llm":
-                        llm_keys.add(key)
-                    latest = latest or row.get("created_at")
-                    if profile == "local-consensus-cloud":
-                        source = row.get("adjudication_source") or "unknown"
-                        source_by_key[key] = source
-                        try:
-                            audit = json.loads(row.get("adjudication_json") or "{}")
-                        except (TypeError, json.JSONDecodeError):
-                            audit = {}
-                        if audit.get("requires_review") or "failure" in source:
-                            review_keys.add(key)
-                rows_by_profile[profile] = keys
-                llm_keys_by_profile[profile] = llm_keys
-                latest_by_profile[profile] = latest.strftime("%Y-%m-%d %H:%M:%S") if latest else ""
-
-        small = rows_by_profile["mini-14b"]
-        large = rows_by_profile["macbook-27b"]
-        final = rows_by_profile["local-consensus-cloud"]
-        paired = llm_keys_by_profile["mini-14b"] & llm_keys_by_profile["macbook-27b"]
-        source_counts = defaultdict(int)
-        for source in source_by_key.values():
-            source_counts[source] += 1
+            cur.execute(
+                """SELECT sector,platform,post_id,content_hash,created_at,analysis_engine,
+                          model_name,prompt_version
+                   FROM mom_index_analysis
+                   WHERE analysis_profile=%s AND analysis_engine IN ('llm','insufficient','llm_failed')
+                   ORDER BY id DESC""",
+                (PRODUCTION_PROFILE,),
+            )
+            statuses = {}
+            latest = {}
+            version_since = None
+            older_versions = False
+            for row in cur.fetchall():
+                if row["analysis_engine"] == "llm" and not older_versions:
+                    latest = latest or row
+                    if (row.get("model_name"), row.get("prompt_version")) == (
+                            latest.get("model_name"), latest.get("prompt_version")):
+                        version_since = row.get("created_at")
+                    else:
+                        older_versions = True
+                key = _analysis_key(row)
+                if not key or statuses.get(key) == "llm":
+                    continue
+                if row["analysis_engine"] == "llm":
+                    statuses[key] = "llm"
+                else:
+                    statuses.setdefault(key, row["analysis_engine"])
+        stamp = latest.get("created_at")
         return {
+            "production_profile": PRODUCTION_PROFILE,
             "collected_posts": collected,
-            "small_model_posts": len(small),
-            "large_model_posts": len(large),
-            "paired_posts": len(paired),
-            "final_posts": len(final),
-            "waiting_27b": len(small - large),
-            "waiting_final": len(paired - final),
-            "cloud_adjudications": sum(
-                count for source, count in source_counts.items()
-                if source in {"cloud_adjudication", "cloud_after_27b_failure"}
-            ),
-            "local_agreements": source_counts.get("stored_agreement_27b", 0),
-            "review_posts": len(review_keys),
-            "source_counts": dict(source_counts),
-            "latest_by_profile": latest_by_profile,
-            "production_profile": "local-consensus-cloud",
+            "mini_done": sum(value == "llm" for value in statuses.values()),
+            "mini_insufficient": sum(value == "insufficient" for value in statuses.values()),
+            "mini_failed": sum(value == "llm_failed" for value in statuses.values()),
+            "latest_by_profile": {PRODUCTION_PROFILE: stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp else ""},
+            "model_name": os.path.basename(latest.get("model_name") or ""),
+            "prompt_version": latest.get("prompt_version") or "",
+            "version_since": version_since.strftime("%Y-%m-%d") if version_since else "",
+            "older_versions": older_versions,
         }
     finally:
         conn.close()
 
 
 def fetch_post_model_comparison(target_day: Optional[date] = None) -> Dict:
-    """Return latest source-day posts across local and production profiles."""
+    """Return the latest successful Mac mini verdict for each post on a report day."""
     if not mysql_enabled():
         return {"profiles": [], "items": []}
     conn = _connect()
     try:
         with conn.cursor() as cur:
             _ensure_tables(cur)
-            preferred_profiles = ("mini-14b", "macbook-27b", "local-consensus-cloud")
-            profile_placeholders = ",".join(["%s"] * len(preferred_profiles))
             if target_day is None:
                 # A newly completed backlog batch may contain older posts. The detail
                 # page date must follow source-post recency, not batch completion time.
                 cur.execute(
-                    f"""
+                    """
                     SELECT p.post_datetime, r.run_at AS source_run_at
                     FROM mom_index_analysis a
                     INNER JOIN mom_index_posts p
                       ON p.run_id=a.run_id AND p.sector=a.sector
                      AND p.platform=a.platform AND a.post_id <> '' AND p.post_id=a.post_id
                     INNER JOIN mom_index_runs r ON r.id=a.run_id
-                    WHERE a.analysis_profile IN ({profile_placeholders})
+                    WHERE a.analysis_profile=%s AND a.analysis_engine='llm'
                     ORDER BY p.post_datetime DESC, a.id DESC LIMIT 1
                     """,
-                    preferred_profiles,
+                    (PRODUCTION_PROFILE,),
                 )
                 latest = cur.fetchone()
                 target_day = _row_day(latest) if latest else None
@@ -1576,14 +1486,13 @@ def fetch_post_model_comparison(target_day: Optional[date] = None) -> Dict:
                 return {"profiles": [], "items": []}
             next_day = target_day + timedelta(days=1)
             cur.execute(
-                f"""
+                """
                 SELECT a.batch_id, a.run_id, a.analysis_profile, a.model_name,
                        a.prompt_version, a.analysis_engine, a.content_hash,
                        a.sector, a.platform, a.post_id, a.title, a.level,
                        a.sentiment_score, a.sentiment_label, a.emotion_tags_json, a.sentiment_confidence,
                        a.intent, a.intent_strength, a.position_status,
                        a.market_outlook, a.content_type, a.reasoning,
-                       a.adjudication_source, a.adjudication_json,
                        b.completed_at AS batch_completed_at,
                        p.content, p.url, p.author, p.post_date, p.post_datetime,
                        r.run_at AS source_run_at,
@@ -1594,16 +1503,15 @@ def fetch_post_model_comparison(target_day: Optional[date] = None) -> Dict:
                   ON p.run_id=a.run_id AND p.sector=a.sector
                  AND p.platform=a.platform AND a.post_id <> '' AND p.post_id=a.post_id
                 LEFT JOIN mom_index_runs r ON r.id=a.run_id
-                WHERE a.analysis_profile IN ({profile_placeholders})
+                WHERE a.analysis_profile=%s AND a.analysis_engine='llm'
                   AND p.post_datetime >= %s AND p.post_datetime < %s
-                ORDER BY COALESCE(p.post_datetime, a.created_at) DESC, a.id DESC
+                ORDER BY a.id DESC
                 """,
-                preferred_profiles + (target_day, next_day + timedelta(days=1)),
+                (PRODUCTION_PROFILE, target_day, next_day + timedelta(days=1)),
             )
             rows = cur.fetchall()
 
         grouped = {}
-        available_profiles = set()
         for row in rows:
             if _row_day(row) != target_day:
                 continue
@@ -1630,7 +1538,6 @@ def fetch_post_model_comparison(target_day: Optional[date] = None) -> Dict:
             profile = row.get("analysis_profile") or "unknown"
             if profile in item["analyses"]:
                 continue
-            available_profiles.add(profile)
             item["analyses"][profile] = {
                 "profile": profile,
                 "model_name": row.get("model_name") or "",
@@ -1648,19 +1555,18 @@ def fetch_post_model_comparison(target_day: Optional[date] = None) -> Dict:
                 "position_status": row.get("position_status") or "unknown",
                 "market_outlook": row.get("market_outlook") or "unknown",
                 "reasoning": row.get("reasoning") or "",
-                "adjudication_source": row.get("adjudication_source") or "",
-                "adjudication": _parse_json_dict(row.get("adjudication_json")),
             }
+            if row.get("prompt_version") == R2_VERSION:
+                analysis = item["analyses"][profile]
+                analysis.update(direction_only=True, owner=row.get("level"), emotion=row.get("sentiment_label"))
+                for name in ("intent", "intent_strength", "position_status", "market_outlook", "sentiment_confidence"):
+                    analysis.pop(name, None)
 
         items = list(grouped.values())
-        profiles = [profile for profile in preferred_profiles if profile in available_profiles]
-        profile_order = {profile: index for index, profile in enumerate(profiles)}
+        profiles = [PRODUCTION_PROFILE] if items else []
         for item in items:
-            item["analyses"] = sorted(
-                item["analyses"].values(),
-                key=lambda value: profile_order.get(value["profile"], 99),
-            )
-            item["model_count"] = sum(a["analysis_engine"] == "llm" for a in item["analyses"])
+            item["analyses"] = list(item["analyses"].values())
+            item["model_count"] = 1
             item["content_length"] = len(item["content"])
         items.sort(key=lambda item: item.get("source_datetime") or "", reverse=True)
         return {
@@ -1674,9 +1580,13 @@ def fetch_post_model_comparison(target_day: Optional[date] = None) -> Dict:
 
 
 def fetch_model_daily_snapshots(days: Optional[int] = 30) -> Dict:
-    """Return complete daily sector cards per model profile for history browsing."""
+    return build_model_daily_snapshots(fetch_production_rows(days))
+
+
+def fetch_production_rows(days: Optional[int] = None) -> List[Dict]:
+    """One read of the latest successful mini verdicts for all dashboard charts."""
     if not mysql_enabled():
-        return {}
+        return []
     conn = _connect()
     try:
         with conn.cursor() as cur:
@@ -1684,27 +1594,34 @@ def fetch_model_daily_snapshots(days: Optional[int] = 30) -> Dict:
             start_day = beijing_now().date() - timedelta(days=max(1, days) - 1) if days is not None else None
             cur.execute(
                 """
-                SELECT a.id, a.analysis_profile, a.sector, a.platform, a.post_id,
-                       a.title, a.newbie_score, a.level, a.sentiment_score,
+                SELECT a.id, a.analysis_profile, a.prompt_version, a.sector, a.platform, a.post_id,
+                       a.newbie_score, a.level, a.sentiment_score,
                        a.sentiment_label, a.emotion_tags_json, a.sentiment_confidence, a.intent,
                        a.intent_strength, a.position_status, a.market_outlook,
                        a.content_type, a.analysis_engine, p.post_datetime,
+                       CASE WHEN JSON_VALID(p.raw_json)
+                            THEN JSON_UNQUOTE(JSON_EXTRACT(p.raw_json, '$.keyword')) END AS keyword,
                        r.run_at AS source_run_at
                 FROM mom_index_analysis a
                 INNER JOIN mom_index_posts p
                   ON p.run_id=a.run_id AND p.sector=a.sector
                  AND p.platform=a.platform AND a.post_id <> '' AND p.post_id=a.post_id
                 INNER JOIN mom_index_runs r ON r.id=a.run_id
-                WHERE a.analysis_profile NOT IN ('legacy', 'rules')
+                WHERE a.analysis_profile=%s
                   AND a.analysis_engine='llm' AND p.post_datetime IS NOT NULL
                 """ + (" AND p.post_datetime >= %s " if start_day else "") + """
                 ORDER BY a.id DESC
                 """,
-                (start_day,) if start_day else (),
+                (PRODUCTION_PROFILE, start_day) if start_day else (PRODUCTION_PROFILE,),
             )
             rows = cur.fetchall()
 
-        return build_model_daily_snapshots(rows)
+        unique = {}
+        for row in rows:
+            if row["platform"] == "xhs":
+                row["platform"] = "xiaohongshu"
+            unique.setdefault((row["sector"], row["platform"], row["post_id"]), row)
+        return list(unique.values())
     finally:
         conn.close()
 
@@ -1728,7 +1645,7 @@ def build_model_daily_snapshots(rows):
             row = dict(row, platform=platform)
         unique[identity] = (day, row)
         rows_by_profile[row["analysis_profile"]].append(row)
-    disagreement_keys = _disagreement_keys(rows_by_profile)
+    disagreement_keys = _disagreement_keys(rows_by_profile) if len(rows_by_profile) > 1 else set()
     grouped = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for (profile, sector, _, _), (day, row) in unique.items():
         grouped[profile][day.isoformat()][sector].append(_weighted_analysis(row, disagreement_keys))

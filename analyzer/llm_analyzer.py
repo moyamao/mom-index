@@ -10,10 +10,12 @@ import re
 import time
 
 from .model_privacy import PrivateEndpointError
+from runtime_config import R2_VERSION
 from .llm_sentiment import (
     analyze_sentiment_with_llm,
     llm_max_posts_per_run,
     llm_ready,
+    require_production_llm,
     llm_request_interval_seconds,
     should_run_llm_second_pass,
     llm_model_name,
@@ -418,7 +420,7 @@ def analyze_post(post: Dict, sector: str, run_llm_second_pass: bool = True) -> A
             f"「LLM情绪」{result.sentiment_label} / 强度{result.emotion_intensity:.2f} / 意图{result.intent}"
         )
     elif result.llm_error:
-        result.key_signals.append(f"「LLM二判失败」{result.llm_error[:100]}")
+        result.key_signals.append(f"「LLM判定失败」{result.llm_error[:100]}")
     
     result.matched_newbie = [(n, d, w) for n, d, w, _ in matched_newbie]
     result.matched_pro = [(n, d, w) for n, d, w, _ in matched_pro]
@@ -535,14 +537,16 @@ def _has_llm_review_cue(post: Dict) -> bool:
     return any(cue in text for cue in cues)
 
 
-def _apply_llm_second_pass(result: AnalysisResult, post: Dict) -> None:
+def _apply_llm_second_pass(result: AnalysisResult, post: Dict, *, local_only=False) -> None:
     try:
         llm_decision = analyze_sentiment_with_llm(
             title=post.get("title", "") or result.title,
             content=post.get("content", "") or "",
             sector=result.sector,
             platform=result.platform,
+            keyword=post.get("keyword") or "",
             current_result=result,
+            local_only=local_only,
         )
     except PrivateEndpointError as exc:
         result.llm_error = str(exc)
@@ -579,6 +583,13 @@ def apply_llm_decision(result: AnalysisResult, llm_decision) -> None:
     result.market_outlook = llm_decision.market_outlook
     result.content_type = llm_decision.content_type
     result.key_signals = []
+    if getattr(llm_decision, "owner", ""):
+        # R2 has no maturity grade. Reuse its unused level column for the native owner.
+        result.level = llm_decision.owner
+        result.reasoning = llm_decision.reasoning
+        result.newbie_score = 0
+        result.newbie_confidence = ""
+        return
     if result.content_type == "news":
         result.sentiment_score = 0
         result.sentiment_label = "neutral"
@@ -631,12 +642,14 @@ def apply_llm_decision(result: AnalysisResult, llm_decision) -> None:
 
 
 def _refresh_key_signals(result: AnalysisResult) -> None:
-    if result.sentiment_source == "llm":
+    if result.sentiment_source == "llm" and result.prompt_version == R2_VERSION:
+        result.key_signals.append(f"R2: {result.level} / {result.sentiment_label}")
+    elif result.sentiment_source == "llm":
         result.key_signals.append(
             f"「LLM情绪」{result.sentiment_label} / 强度{result.emotion_intensity:.2f} / 意图{result.intent}"
         )
     elif result.llm_error:
-        result.key_signals.append(f"「LLM二判失败」{result.llm_error[:100]}")
+        result.key_signals.append(f"「LLM判定失败」{result.llm_error[:100]}")
 
 
 def analyze_sector(posts: List[Dict], sector: str, sort_results: bool = True) -> List[AnalysisResult]:
@@ -651,15 +664,26 @@ def analyze_sector(posts: List[Dict], sector: str, sort_results: bool = True) ->
     return results
 
 
-def analyze_all(sector_data: Dict[str, List[Dict]], on_result=None) -> Dict[str, List[AnalysisResult]]:
-    """分析所有板块"""
+def _pending_direction(post, sector):
+    day, stamp = _normalize_post_datetime(post)
+    return AnalysisResult(post_id=post.get("id", ""), title=(post.get("title") or "")[:180],
+                          platform=post.get("platform", "unknown"), sector=sector, intent="unknown",
+                          source_date=day, source_datetime=stamp, newbie_confidence="",
+                          analysis_profile=llm_profile(), model_name=llm_model_name(), prompt_version=R2_VERSION)
+
+
+def analyze_all(sector_data: Dict[str, List[Dict]], on_result=None, *, production=False) -> Dict[str, List[AnalysisResult]]:
+    """生产逐帖调用 Mac mini，实验任务仍可配置筛选和上限。"""
+    if production:
+        require_production_llm()
     all_results = {}
     for sector, posts in sector_data.items():
         print(f"  分析 {sector}: {len(posts)} 条帖子...")
-        # LLM 二判需保持与原帖一一对应，全部处理完再按分数排序。
-        all_results[sector] = analyze_sector(posts, sector, sort_results=False)
+        # LLM 判定需保持与原帖一一对应，全部处理完再按分数排序。
+        all_results[sector] = ([_pending_direction(post, sector) for post in posts] if production
+                               else analyze_sector(posts, sector, sort_results=False))
 
-    if not llm_ready():
+    if not production and not llm_ready():
         for sector, results in all_results.items():
             if on_result:
                 for post, result in zip(sector_data[sector], results):
@@ -670,22 +694,21 @@ def analyze_all(sector_data: Dict[str, List[Dict]], on_result=None) -> Dict[str,
     candidates = []
     for sector, posts in sector_data.items():
         for post, result in zip(posts, all_results[sector]):
-            if should_run_llm_second_pass(result) and (
-                llm_mode() == "all"
-                or result.newbie_confidence == "low"
-                or _has_llm_review_cue(post)
-            ):
-                candidates.append((result.source_datetime or result.source_date or "", sector, post, result))
+            if not production:
+                if not should_run_llm_second_pass(result):
+                    continue
+                if llm_mode() != "all" and result.newbie_confidence != "low" and not _has_llm_review_cue(post):
+                    continue
+            candidates.append((result.source_datetime or result.source_date or "", sector, post, result))
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    budget = llm_max_posts_per_run()
-    selected = candidates[:budget]
+    selected = candidates if production else candidates[:llm_max_posts_per_run()]
     success = 0
     insufficient = 0
     failed = 0
     interval = llm_request_interval_seconds()
     for index, (_, _, post, result) in enumerate(selected):
-        _apply_llm_second_pass(result, post)
+        _apply_llm_second_pass(result, post, local_only=production)
         if result.sentiment_source == "llm":
             success += 1
         elif result.sentiment_source == "insufficient":
@@ -698,8 +721,13 @@ def analyze_all(sector_data: Dict[str, List[Dict]], on_result=None) -> Dict[str,
         if interval and index < len(selected) - 1:
             time.sleep(interval)
 
-    print(f"  [LLM二判] 候选 {len(candidates)} 条，执行 {len(selected)} 条，"
+    print(f"  [LLM判定] 候选 {len(candidates)} 条，执行 {len(selected)} 条，"
           f"成功 {success} 条，信息不足仅计数 {insufficient} 条，失败 {failed} 条")
+    xhs = [r for _, _, _, r in selected if r.platform in {"xiaohongshu", "xhs"} and r.sentiment_source == "llm"]
+    if xhs:
+        print(f"  [XHS] 模型判定：参与情绪 {sum(r.content_type == 'opinion' for r in xhs)} 条，"
+              f"跳过 {sum(r.content_type != 'opinion' for r in xhs)} 条"
+              f"（其中无关 {sum(r.content_type == 'spam' for r in xhs)} 条）")
     if failed:
         failed_results = [result for _, _, _, result in selected if result.llm_error]
         for result in failed_results[:3]:

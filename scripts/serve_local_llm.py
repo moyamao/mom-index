@@ -12,8 +12,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from local_llm_runtime import LocalLlmRuntime
-from runtime_config import ini_get, ini_get_int
+from local_llm_runtime import LocalLlmRuntime, configured_lora_path
+from runtime_config import PRODUCTION_PROFILE, ini_get, ini_get_int
 
 
 def server_command(host):
@@ -32,8 +32,10 @@ def server_command(host):
     if not 1 <= port <= 65535 or context < 1:
         raise RuntimeError("[local_llm]的port或context无效")
     LocalLlmRuntime._require_free_port(port)
+    adapter = configured_lora_path(require_r2=ini_get("llm", "profile", "") == PRODUCTION_PROFILE)
     return [server, "-m", str(model), "--host", host, "--port", str(port),
-            "-c", str(context), "-ngl", "99", "--parallel", "1", "--no-reasoning-preserve"]
+            "-c", str(context), "-ngl", "99", "--parallel", "1", "--no-reasoning-preserve",
+            *(["--lora", str(adapter)] if adapter else [])]
 
 
 def main():

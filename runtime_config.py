@@ -7,6 +7,10 @@ from typing import Optional
 
 PROJECT_ROOT = os.path.dirname(__file__)
 DEFAULT_CONFIG_FILE = os.path.join(PROJECT_ROOT, "conf", "config.ini")
+# Stable namespace shared by the collector and read-only production views.
+# The web server must not inherit an analyst's experiment profile.
+PRODUCTION_PROFILE = "mini-14b"
+R2_VERSION = "sentiment-r2-direction-v1"
 
 
 def _parser() -> configparser.ConfigParser:

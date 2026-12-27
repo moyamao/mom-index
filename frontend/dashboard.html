@@ -50,28 +50,19 @@ body {
   background: rgba(148,163,184,0.2);
 }
 .container { max-width: 1200px; margin: 0 auto; padding: 24px 16px; }
-.model-panel { background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;margin-bottom:24px; }
-.model-panel h3 { margin-bottom:12px; }
-.model-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px; }
-.model-item { background:#172033;border:1px solid #334155;border-radius:10px;padding:12px; }
-.model-name { font-weight:700;color:#f8fafc; }
-.model-meta { color:#94a3b8;font-size:12px;margin-top:5px;line-height:1.5; }
-.model-sectors { color:#cbd5e1;font-size:12px;margin-top:8px;line-height:1.7; }
 .pipeline-panel { background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;margin-bottom:18px; }
-.pipeline-title { display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:14px; }
-.pipeline-title p { color:#94a3b8;font-size:12px;margin-top:5px; }
+.pipeline-title { display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px; }
 .pipeline-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px; }
+.pipeline-grid .loading { padding:12px; }
 .pipeline-stat { background:#172033;border:1px solid #334155;border-radius:10px;padding:12px; }
 .pipeline-stat strong { display:block;font-size:24px;color:#f8fafc;margin-top:4px; }
 .pipeline-stat span { color:#94a3b8;font-size:11px; }
-.pipeline-stat.final { border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.06); }
-.pipeline-stat.cloud { border-color:rgba(96,165,250,.55);background:rgba(59,130,246,.06); }
+.pipeline-stat.success { border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.06); }
 .pipeline-flow { color:#cbd5e1;font-size:12px;margin-top:12px;line-height:1.8; }
-.model-switcher { display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px; }
-.model-switcher button { background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:999px;padding:9px 14px;cursor:pointer; }
-.model-switcher button.active { background:#1d4ed8;border-color:#60a5fa;color:#fff; }
+.pipeline-flow:empty { display:none; }
 .history-toolbar { display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-6px 0 18px;color:#94a3b8;font-size:12px; }
 .history-toolbar select { background:#172033;color:#e2e8f0;border:1px solid #475569;border-radius:9px;padding:8px 12px;font-size:13px; }
+.history-toolbar button { background:#162d43;color:#a5defe;border:1px solid #356083;border-radius:9px;padding:8px 12px;cursor:pointer; }
 .collection {
   padding: 12px 16px;
   margin-bottom: 16px;
@@ -90,14 +81,15 @@ body {
 .waiting { grid-column: 1 / -1; padding: 24px; text-align: center; color: #cbd5e1; line-height: 1.7; }
 
 /* 指数卡片网格 */
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 32px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); gap: 16px; margin-bottom: 32px; align-items: start; }
 .card {
   background: #1e293b;
   border: 1px solid #334155;
   border-radius: 12px;
-  padding: 20px;
+  padding: 16px;
   position: relative;
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
 }
 .card::before {
   content: '';
@@ -174,9 +166,47 @@ body {
   margin-top: 10px;
 }
 .direction-index { font-size: 20px !important; letter-spacing: -0.5px; }
-.primary-direction { margin:10px 0 4px;display:flex;align-items:flex-end;justify-content:space-between;gap:8px; }
-.primary-direction .value { font-size:46px;font-weight:800;line-height:1;letter-spacing:-2px; }
-.primary-direction .caption { color:#cbd5e1;font-size:13px;text-align:right;line-height:1.6; }
+.score-guide { margin-bottom: 14px; font-size: 13px; color: #cbd5e1; line-height: 1.65; }
+.score-guide h2 { font-size: 17px; color: #f1f5f9; }
+.score-guide h2 span { font-size: 12px; color: #93c5fd; margin-left: 4px; }
+.trend-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.trend-pane { padding: 10px; border-radius: 9px; border: 1px solid #334155; background: #162135; }
+.trend-title, .trend-stat { display: flex; justify-content: space-between; gap: 2px; align-items: baseline; flex-wrap: wrap; }
+.trend-title { font-size: 13px; font-weight: 600; color: #f8fafc; }
+.focus-tag { color: #bae6fd; font-size: 11px; font-weight: 500; }
+.trend-pane.tracked { border-color: #3884ad; background: #13293d; }
+.trend-pane .value { font-size: 32px; font-weight: 750; letter-spacing: -1px; margin: 6px 0 0; }
+.trend-pane .caption { font-size: 12px; color: #cbd5e1; margin-bottom: 8px; }
+.trend-stat { font-size: 12px; line-height: 1.8; color: #cbd5e1; }
+.trend-stat b { font-size: 14px; color: #f8fafc; }
+.trend-stat b.faster { color: #fda4af; }
+.trend-stat b.slower { color: #86efac; }
+.rank-track { background: #394861; height: 5px; border-radius: 4px; margin: 3px 0 6px; }
+.rank-track i { display: block; height: 100%; border-radius: inherit; background: #7dd3fc; }
+.trend-pane .reading-meta { font-size: 11px; color: #a9bbd1; }
+.trend-pane .reason { font-size: 11px; }
+.trend-volume { margin-top: 7px; padding-top: 6px; border-top: 1px solid #334155; }
+summary { cursor: pointer; }
+summary:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; }
+.card-details { margin-top: 14px; border-top: 1px solid #334155; padding-top: 10px; }
+.card-details summary { font-size: 13px; color: #bae6fd; }
+.forward { margin-bottom: 16px; padding: 12px 16px; border: 1px solid #325e80; background: #13253b; border-radius: 10px; font-size: 13px; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.forward > summary { font-size: 15px; color: #bae6fd; font-weight: 600; }
+.forward small { color: #b0c4dc; font-weight: 400; font-size: 12px; display: block; }
+.forward > summary small { display: inline-block; margin-left: 8px; }
+.forward .experiments { margin: 10px 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit,minmax(min(100%,420px),1fr)); }
+.experiment { padding: 12px; border-radius: 8px; border: 1px solid #314b65; background: #142035; }
+.experiment h3 { display: flex; gap: 4px 12px; flex-wrap: wrap; justify-content: space-between; align-items: baseline; font-size: 14px; }
+.experiment h3 strong { color: #7dd3fc; font-size: 18px; }
+.experiment p { color: #fcd38d; }
+.outcomes { margin-top: 8px; padding-top: 8px; border-top: 1px solid #334155; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.outcomes b { display: block; margin: 2px 0; }
+.ledger { margin-top: 8px; color: #bae6fd; }
+.ledger-scroll { margin-top: 6px; max-height: 290px; overflow: auto; }
+.ledger table { width: 100%; border-collapse: collapse; text-align: right; white-space: nowrap; color: #e2e8f0; }
+.ledger th, .ledger td { border-bottom: 1px solid #334155; padding: 5px 8px; }
+.ledger th { position: sticky; top: 0; background: #192e47; }
+.ledger th:first-child, .ledger td:first-child { text-align: left; }
 .reading-meta, .reason { font-size: 12px; line-height: 1.5; }
 .reading-meta { color: #94a3b8; text-wrap: balance; word-break: keep-all; }
 .readings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-top: 10px; }
@@ -188,8 +218,8 @@ body {
   border-radius: 8px;
   background: rgba(15,23,42,0.28);
 }
-.llm-metric span { display:block; color:#64748b; font-size:9px; }
-.llm-metric strong { display:block; color:#e2e8f0; font-size:11px; margin-top:2px; }
+.llm-metric span { display:block; color:#94a3b8; font-size:12px; }
+.llm-metric strong { display:block; color:#e2e8f0; font-size:12px; margin-top:2px; }
 .count-list { line-height: 1.65; word-spacing: 3px; }
 .card .delta-row {
   margin-top: 10px;
@@ -446,7 +476,11 @@ body {
 .loading { text-align: center; padding: 60px; color: #64748b; }
 
 @media (max-width: 600px) {
-  .charts { grid-template-columns: 1fr; }
+  .charts { grid-template-columns: minmax(0, 1fr); }
+  .container { padding: 14px 10px; }
+  .pipeline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card { padding: 12px; }
+  .trend-pane { padding: 9px; }
   .card .index-value { font-size: 36px; }
   .keyword-toolbar { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 4px; }
   .keyword-mini-card {
@@ -459,42 +493,49 @@ body {
     height: 72px !important;
   }
 }
+@media (max-width: 370px) {
+  .trend-pane { padding: 7px; }
+  .trend-pane .value { font-size: 26px; }
+  .trend-stat, .trend-pane .reading-meta { font-size: 11px; }
+  .trend-stat b { font-size: 12px; }
+}
 </style>
 </head>
 <body>
 
 <div class="header">
   <h1>市场情绪监控</h1>
-  <div class="subtitle">个人观点参与情绪、仓位与预期分析；资讯帖子只计数</div>
+  <div class="subtitle">个人观点参与分析，资讯只计数</div>
   <div class="subtitle" id="update-time" style="margin-top:4px"></div>
   <div class="header-links">
     <a class="jump-link" href="#sector-charts">查看板块曲线</a>
     <a class="jump-link" href="#keyword-panel">查看关键词日线 / 周线</a>
     <a class="jump-link" href="posts.html">查看帖子明细</a>
-    <a class="jump-link" href="platform_trends.html">查看分平台/模型趋势</a>
+    <a class="jump-link" href="platform_trends.html">查看分平台趋势</a>
     <a class="jump-link" href="keywords.html">管理关键词</a>
   </div>
 </div>
 
 <div class="container">
   <section class="pipeline-panel" id="pipeline-panel">
-    <div class="pipeline-title"><div><h3>生产模型流水线</h3><p>Mac mini 初判 → MacBook 27B 复判 → 重大分歧由云端裁决；生产页面采用最终结果。</p></div><span class="source-chip">最终 profile: local-consensus-cloud</span></div>
-    <div class="pipeline-grid" id="pipeline-grid"><div class="loading">正在读取覆盖状态…</div></div>
+    <div class="pipeline-title"><h3>Mac mini 判定进度</h3><span class="source-chip">mini-14b</span></div>
+    <div class="pipeline-grid" id="pipeline-grid"><div class="loading">正在读取判定进度…</div></div>
     <div class="pipeline-flow" id="pipeline-flow"></div>
   </section>
-  <div class="model-switcher" id="model-switcher"></div>
   <div class="history-toolbar" id="history-toolbar">
     <label for="history-date">查看历史日期</label>
     <select id="history-date"></select>
+    <button id="previous-report" type="button" hidden></button>
+    <button id="complete-report" type="button" hidden></button>
   </div>
   <section class="collection" id="collection-health" aria-live="polite"></section>
+  <details id="forward-validation" class="forward" hidden></details>
   <!-- 各板块指数卡片 -->
-  <div class="cards" id="cards"></div>
-
-  <div class="model-panel" id="model-panel">
-    <h3>模型对照批次 · 单日原始分</h3>
-    <div class="model-grid" id="model-grid"><div class="loading">暂无模型批次</div></div>
+  <div class="score-guide">
+    <h2>板块情绪 <span>生产 · mini-14b</span></h2>
+    <p>R2 方向指数 = 100 ×（正面帖 − 负面帖）/ 有效帖。中性计入，跳过不计入。变化速度为同一窗口与昨天的差值，单位为点/日。历史百分位比较此前 60 个自然日的同口径情绪，至少需要 20 个有效值。</p>
   </div>
+  <div class="cards" id="cards"></div>
 
   <!-- 图例 -->
   <div class="legend">
@@ -517,7 +558,7 @@ body {
 
   <div class="keyword-panel" id="keyword-panel">
     <h3>🧭 关键词日线 / 周线</h3>
-    <div class="keyword-tip">顶部切换板块，下面只显示当前板块的叠加对比，避免页面拉成几屏。</div>
+    <div class="keyword-tip">选择板块，查看各关键词的情绪走势。</div>
     <div class="keyword-toolbar" id="keyword-toolbar"></div>
     <div class="keyword-stage" id="keyword-stage"></div>
   </div>
@@ -571,51 +612,40 @@ const PLATFORM_NAMES = {
   xueqiu: '雪球',
   unknown: '其他',
 };
-const PROFILE_NAMES = {
-  'mini-14b': 'Mac mini 初判',
-  'mini-17b': 'Mac mini 初判',
-  'macbook-27b': 'MacBook 27B复判',
-  'local-consensus-cloud': '生产最终结果',
-};
-
-function profileName(profile) {
-  return PROFILE_NAMES[profile] || profile;
-}
+const PRODUCTION_PROFILE = 'mini-14b';
 
 function renderProductionSummary(data) {
   const summary = data.production_summary || {};
   const grid = document.getElementById('pipeline-grid');
   const flow = document.getElementById('pipeline-flow');
-  if (!summary.collected_posts && !summary.small_model_posts) {
-    grid.innerHTML = '<div class="loading">暂无生产流水线数据</div>';
+  if (summary.production_profile !== PRODUCTION_PROFILE) {
+    grid.innerHTML = '<div class="loading">暂无 Mac mini 判定进度</div>';
     flow.textContent = '';
     return;
   }
   const stats = [
-    ['已采集', summary.collected_posts || 0, ''],
-    ['Mac mini已完成', summary.small_model_posts || 0, ''],
-    ['27B已完成', summary.large_model_posts || 0, ''],
-    ['已完成双模型配对', summary.paired_posts || 0, ''],
-    ['生产最终结果', summary.final_posts || 0, 'final'],
-    ['云端裁决', summary.cloud_adjudications || 0, 'cloud'],
-    ['等待27B', summary.waiting_27b || 0, ''],
-    ['等待生成最终结果', summary.waiting_final || 0, ''],
-    ['待人工复核', summary.review_posts || 0, ''],
+    ['累计采集', summary.collected_posts, ''],
+    ['判定成功', summary.mini_done, 'success'],
+    ['信息不足', summary.mini_insufficient, ''],
+    ['判定失败', summary.mini_failed, ''],
   ];
   grid.innerHTML = stats.map(([label, value, cls]) =>
-    `<div class="pipeline-stat ${cls}"><span>${label}</span><strong>${Number(value).toLocaleString()}</strong></div>`
+    `<div class="pipeline-stat ${cls}"><span>${label}</span><strong>${Number.isFinite(value) ? value.toLocaleString() : '—'}</strong></div>`
   ).join('');
-  const local = summary.local_agreements || 0;
-  const cloud = summary.cloud_adjudications || 0;
-  const final = summary.final_posts || 0;
-  flow.textContent = `最终结果来源：本地一致/轻微差异采用27B ${local.toLocaleString()} 条；重大分歧采用云端 ${cloud.toLocaleString()} 条；最终覆盖 ${final.toLocaleString()} 条。`;
+  const updated = summary.latest_by_profile?.[PRODUCTION_PROFILE];
+  flow.textContent = [
+    summary.model_name,
+    summary.prompt_version && `提示词版本 ${summary.prompt_version}`,
+    summary.version_since && `本版自 ${summary.version_since} 起使用`,
+    summary.older_versions && '更早批次使用过其他版本',
+    updated && `最近更新 ${updated}`,
+  ].filter(Boolean).join(' · ');
 }
 
 let keywordCharts = [];
 let sectorCharts = [];
 
 const SOURCES = ['xueqiu', 'weibo', 'xiaohongshu'];
-const PRODUCTION_PROFILE = 'local-consensus-cloud';
 
 function collectionStatus(byDate, date) {
   const health = byDate?.[date];
@@ -647,7 +677,7 @@ function renderCollection(date, status) {
       <strong>${message}${complete ? '' : '，暂停综合趋势'}</strong>
       <span>采集 ${runs ?? '—'} 批 · 合计 ${total} 帖</span><span>${totals}</span>
     </div>
-    <p>采集量按批次入库日统计，包含资讯。3 日趋势和 7 日背景要求每天三平台均有入库，且板块每天有观点，期间至少 30 条观点、覆盖至少 2 个平台。单日情绪和预期分别满 10 条且采集齐全才标方向。</p>`;
+    <p>采集量包含跳过的帖子。3 日和 7 日情绪要求每天三平台均有入库，且板块每天有观点，期间至少 30 条观点、覆盖至少 2 个平台。单日满 10 条且采集齐全才标方向。</p>`;
 }
 
 function signed(value) {
@@ -684,6 +714,7 @@ function checkedReading(record, status) {
 
 function dailyDelta(current, previous) {
   if (!current?.day_ok || !previous?.day_ok
+      || !!current.direction_only !== !!previous.direction_only
       || Date.parse(current.date) - Date.parse(previous.date) !== 86400000) return null;
   return Math.round((current.index - previous.index) * 10) / 10;
 }
@@ -745,27 +776,65 @@ function renderPlatforms(platforms, status) {
           <div class="platform-title"><strong>${PLATFORM_NAMES[platform] || platform}</strong><span>${stats.valid_posts ?? '—'} 帖</span></div>
           <div class="platform-metrics">
             <span>情绪 ${score(sentiment, profile.analyzed_posts)}</span>
+            ${profile.direction_only ? `<span>${countSummary(profile.sentiment, {positive:'正面', neutral:'中性', negative:'负面'})}</span>` : `
             <span>预期 ${score(outlook, profile.known_outlook_posts)}</span>
             <span>持有 ${position ? percentage(profile.holding_ratio) : '—'}</span>
-            <span>被套 ${position ? percentage(profile.trapped_ratio) : '—'}</span>
+            <span>被套 ${position ? percentage(profile.trapped_ratio) : '—'}</span>`}
           </div>
         </div>`;
     }).join('');
 }
 
-function trendMeta(trend) {
-  return `<div class="reading-meta">${trend.post_count ?? '—'} 条观点 · ${trend.platform_count ?? '—'} 平台</div>
-    ${trend.reason ? `<div class="reason">${trend.reason}</div>` : ''}`;
+function escapeText(value) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-function renderCards(latest, history, status) {
+// 只读取同模型、同板块、同窗口的历史合格值。用日历距离，避免缺失日期被跨过。
+function trendStats(day, records, field) {
+  const value = day[field]?.index;
+  const today = Date.parse(day.date);
+  if (!Number.isFinite(value)) return {speed: null, percentile: null, count: 0};
+  let speed = null, count = 0, rank = 0;
+  for (const record of records) {
+    if (!!record.direction_only !== !!day.direction_only) continue;
+    const daysAgo = (today - Date.parse(record.date)) / 86400000;
+    const old = record[field]?.index;
+    if (!(daysAgo >= 1 && daysAgo <= 60) || !Number.isFinite(old)) continue;
+    if (daysAgo === 1) speed = Math.round((value - old) * 10) / 10;
+    count++;
+    rank += old < value ? 1 : old === value ? 0.5 : 0;
+  }
+  return {speed, count, percentile: count >= 20 ? Math.round(rank / count * 1000) / 10 : null};
+}
+
+function trendPane(key, day, records, length) {
+  const field = `trend${length}`;
+  const trend = day[field];
+  const {speed, percentile, count} = trendStats(day, records, field);
+  const valid = trend.index !== null;
+  const watch = key === 'storage' && length === 7 ? '关注水平'
+    : key === 'semiconductor' && length === 3 ? '关注速度' : '';
+  const speedClass = speed > 0 ? 'faster' : speed < 0 ? 'slower' : '';
+  return `<div class="trend-pane${watch ? ' tracked' : ''}">
+    <div class="trend-title">${length} 日情绪${watch ? `<span class="focus-tag">${watch}</span>` : ''}</div>
+    <div class="value" style="color:${valid ? directionColor(trend.index) : '#94a3b8'}">${signed(trend.index)}</div>
+    <div class="caption">${valid && day.day_ok ? directionLabel(trend.index, day.direction_only ? '偏正面' : '贪婪', day.direction_only ? '偏负面' : '恐慌') : '暂不判断'}</div>
+    <div class="trend-stat">变化速度 <b class="${speedClass}">${signed(speed)}${speed === null ? '' : ' 点/日'}</b></div>
+    ${valid && speed === null ? '<div class="reading-meta">昨日窗口无有效值</div>' : ''}
+    <div class="trend-stat">历史百分位 <b>${percentage(percentile)}</b></div>
+    ${percentile === null ? '' : `<div class="rank-track" aria-hidden="true"><i style="width:${percentile}%"></i></div>`}
+    ${valid ? `<div class="reading-meta">历史有效 ${count} 天${count < 20 ? '，不足 20 天' : ''}</div>`
+      : `<div class="reason">${escapeText(trend.reason)}</div>`}
+    <div class="reading-meta trend-volume">${trend.post_count ?? '—'} 条观点 · ${trend.platform_count ?? '—'} 平台</div>
+  </div>`;
+}
+
+function renderCards(date, sectors, history, status) {
   const container = document.getElementById('cards');
-  const {date, sectors, profile} = latest;
   document.getElementById('update-time').textContent =
-    `${profile ? profileName(profile) : '日常批次'} · 报告日 ${date || '—'}（北京时间）`;
+    `Mac mini 判定 · 报告日 ${date || '—'}（北京时间）`;
   if (!Object.keys(sectors).length) {
-    const waiting = profile ? `等待${profileName(profile)}` : '暂无当日分析结果';
-    container.innerHTML = `<div class="waiting">${date || ''} ${waiting}，暂不显示板块指数。</div>`;
+    container.innerHTML = `<div class="waiting">${date || ''} 暂无 Mac mini 判定结果，暂不显示板块指数。</div>`;
     return;
   }
 
@@ -776,8 +845,8 @@ function renderCards(latest, history, status) {
     const current = records.at(-1)?.date === date ? records.at(-1) : null;
     const raw = d.trends || (current?.post_count != null ? current :
       {index: profileSentiment(llm), post_count: llm.analyzed_posts});
-    const day = checkedReading({...raw, date}, status);
-    const {trend3, trend7} = day;
+    const r2 = !!llm.direction_only;
+    const day = checkedReading({...raw, date, direction_only: r2}, status);
     const delta = dailyDelta(day, current ? records.at(-2) : records.at(-1));
     const deltaClass = delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat';
     const sourceCounts = d.source_counts || {};
@@ -806,87 +875,54 @@ function renderCards(latest, history, status) {
     return `
       <div class="card ${key}">
         <div class="sector-name">${SECTOR_NAMES[key]} <time>${date}</time></div>
-        <div class="primary-direction">
-          <div class="value" style="color:${trend3.index !== null ? directionColor(trend3.index) : '#94a3b8'}">${signed(trend3.index)}</div>
-          <div class="caption">3 日趋势<br>${trend3.index !== null ? directionLabel(trend3.index,'贪婪','恐慌') : '暂不判断'}</div>
+        <div class="trend-pair">
+          ${trendPane(key, day, records, 3)}
+          ${trendPane(key, day, records, 7)}
         </div>
-        ${trendMeta(trend3)}
         <div class="readings">
-          <div class="reading">7 日背景
-            <strong style="color:${trend7.index !== null ? directionColor(trend7.index) : '#94a3b8'}">${signed(trend7.index)}</strong>
-            ${trendMeta(trend7)}
-          </div>
           <div class="reading">单日原始分
             <strong style="color:${day.day_ok ? directionColor(day.index) : '#cbd5e1'}">${signed(day.index)}</strong>
             <div class="reading-meta">有效观点 ${day.post_count ?? '—'} 条</div>
-            ${day.day_ok ? directionLabel(day.index,'贪婪','恐慌') : `<div class="reason">${day.day_reason}</div>`}
+            ${day.day_ok ? directionLabel(day.index, r2 ? '偏正面' : '贪婪', r2 ? '偏负面' : '恐慌') : `<div class="reason">${day.day_reason}</div>`}
           </div>
-        </div>
-        ${delta === null ? '' : `<div class="delta-row"><span>单日原始分较前一日</span><span class="delta-chip ${deltaClass}">${signed(delta)}</span></div>`}
-        <div class="readings">
-          <div class="reading">单日未来预期
+          ${r2 ? `<div class="reading">R2 · 单日情绪
+            <div>正面 ${llm.sentiment.positive} · 负面 ${llm.sentiment.negative}</div>
+            <div class="reading-meta">中性 ${llm.sentiment.neutral} · 跳过 ${d.skipped_posts ?? 0}</div>
+          </div>` : `<div class="reading">单日未来预期
             <strong style="color:${outlookOK ? directionColor(outlook) : '#cbd5e1'}">${signed(outlook)}</strong>
             <div class="reading-meta">明确预期 ${llm.known_outlook_posts ?? '—'} 条</div>
             ${outlookOK ? directionLabel(outlook,'看涨','看跌','震荡') : `<div class="reason">${outlookReason}</div>`}
-          </div>
-          <div class="reading">单日明确仓位
-            <strong>${llm.known_position_posts ?? '—'}</strong>
-            <div class="reading-meta">共 ${llm.analyzed_posts ?? '—'} 条观点</div>
-          </div>
+          </div>`}
         </div>
+        ${delta === null ? '' : `<div class="delta-row"><span>单日原始分较前一日</span><span class="delta-chip ${deltaClass}">${signed(delta)}</span></div>`}
+        <details class="card-details">
+        <summary>${r2 ? '平台情绪与来源' : '仓位、情绪与平台明细'}</summary>
+        ${r2 ? '' : `
+        <div class="detail-row"><span>单日明确仓位</span><span>${llm.known_position_posts ?? '—'} 条 / 共 ${llm.analyzed_posts ?? '—'} 条观点</span></div>
         <div class="source-chips">
           <span class="source-chip">持有 ${hasPosition ? percentage(llm.holding_ratio) : '—'}</span>
           <span class="source-chip">被套 ${hasPosition ? percentage(llm.trapped_ratio) : '—'}</span>
           <span class="source-chip">空仓 ${hasPosition ? percentage(llm.none_ratio) : '—'}</span>
-        </div>
+        </div>`}
         <div class="detail-row">
           <span>平台情绪差</span><span>${divergence ?? '不可比'}</span>
         </div>
-        <div class="llm-profile">
+        ${r2 ? '' : `<div class="llm-profile">
           <div class="llm-metric"><span>1 情绪（帖子数）</span><strong class="count-list">${sentimentText}</strong></div>
           <div class="llm-metric"><span>2 持仓状况（帖子数）</span><strong class="count-list">${positionText}</strong></div>
           <div class="llm-metric"><span>3 操作意图（帖子数）</span><strong class="count-list">${intentText}</strong></div>
           <div class="llm-metric"><span>4 具体情绪（可多选，帖子数）</span><strong class="count-list">${emotionTagsText}</strong></div>
           <div class="llm-metric"><span>单日统计口径</span><strong>有效观点 ${llm.analyzed_posts ?? '—'} 帖 · 资讯 ${d.news_posts ?? '—'} 帖（仅计数）</strong></div>
-        </div>
+        </div>`}
         <div class="platform-breakdown">${renderPlatforms(platforms, status) || '<span class="source-chip">暂无平台拆分</span>'}</div>
         <div class="detail-row source-row">
           <span>来源分布</span><span>${d.source_counts ? totalSources : '—'} 条有效帖</span>
         </div>
         <div class="source-chips">${sourceChips || '<span class="source-chip">暂无</span>'}</div>
+        </details>
       </div>
     `;
   }).join('');
-}
-
-function renderModelComparison(data) {
-  const grid = document.getElementById('model-grid');
-  const profiles = data.model_comparison?.profiles || [];
-  const comparisonDate = data.model_comparison?.comparison_date || '';
-  grid.replaceChildren();
-  if (!profiles.length) {
-    grid.textContent = '暂无可比较的模型批次，升级后完成一次分析即可生成。';
-    return;
-  }
-  profiles.forEach(item => {
-    const card = document.createElement('div');
-    card.className = 'model-item';
-    const title = document.createElement('div');
-    title.className = 'model-name';
-    title.textContent = `${profileName(item.profile)} · ${item.model_name}`;
-    const meta = document.createElement('div');
-    meta.className = 'model-meta';
-    const realLatest = data.production_summary?.latest_by_profile?.[item.profile] || item.completed_at || '-';
-    meta.textContent = `最新完成 ${realLatest} · 当前对照批次 ${item.completed_at || '-'} · 对照批次 ${item.analyzed_posts}/${item.requested_posts} · LLM成功 ${item.llm_posts || 0} · 失败 ${item.failed_posts || 0} · 北京时间 ${comparisonDate} ${profiles.length > 1 ? '共同样本' : '最新样本'} ${item.comparison_posts || 0}帖 · 提示词 ${item.prompt_version}`;
-    const sectors = document.createElement('div');
-    sectors.className = 'model-sectors';
-    sectors.textContent = SECTOR_ORDER.filter(key => item.sectors?.[key]).map(key => {
-      const llm = item.sectors[key].details?.llm_profile;
-      return `${SECTOR_NAMES[key] || key} ${signed(profileSentiment(llm))}（${llm?.analyzed_posts ?? '—'} 条）`;
-    }).join('　');
-    card.append(title, meta, sectors);
-    grid.append(card);
-  });
 }
 
 function historyThrough(history, date, collection) {
@@ -906,78 +942,143 @@ function historyThrough(history, date, collection) {
   return selected;
 }
 
-function renderModelSwitcher(data) {
-  const switcher = document.getElementById('model-switcher');
-  const dateSelect = document.getElementById('history-date');
-  const comparison = data.model_comparison || {};
-  const batches = new Map((comparison.profiles || []).map(item => [item.profile, item]));
-  const snapshots = data.model_daily_snapshots || {};
-  const completed = data.production_summary?.latest_by_profile || {};
-  const profiles = new Set(batches.keys());
-  for (const [id, days] of Object.entries(snapshots)) {
-    if (days.length) profiles.add(id);
-  }
-  if (completed[PRODUCTION_PROFILE] || data.production_summary?.final_posts > 0
-      || data.latest?.profile === PRODUCTION_PROFILE
-      || Object.keys(data.model_sector_history?.[PRODUCTION_PROFILE] || {}).length) {
-    profiles.add(PRODUCTION_PROFILE);
-  }
-  let active = profiles.has(PRODUCTION_PROFILE) ? PRODUCTION_PROFILE
-    : profiles.has('macbook-27b') ? 'macbook-27b' : [...profiles][0];
+const TRACKED = {
+  storage: '存储 · 7 日情绪水平',
+  semiconductor: '半导体 · 3 日变化速度',
+};
+const HORIZONS = [1, 3, 5];
 
-  // 统一按报告日切换。对照批次可能是补算，完成时间不代表最新报告日。
-  const dates = new Set(Object.values(snapshots).flat().map(day => day.date));
+function lockedValue(row) {
+  if (row?.status === 'locked' && Number.isFinite(row.value)) {
+    return signed(row.value) + (row.sector === 'semiconductor' ? ' 点/日' : ' 点');
+  }
+  return row?.status === 'skipped' ? '跳过' : '待锁定';
+}
+
+function realizedReturn(row, horizon) {
+  if (row.status !== 'locked') return '—';
+  const result = row.outcomes?.[horizon];
+  if (result?.status === 'ready' && Number.isFinite(result.ret)) return signed(Number(result.ret.toFixed(2))) + '%';
+  return result?.status === 'missing' ? '缺行情' : '待结算';
+}
+
+function forwardStats(stat, horizon) {
+  const n = Number.isInteger(stat?.n) && stat.n > 0 ? stat.n : 0;
+  const correlation = n >= 20 && Number.isFinite(stat.ic)
+    ? `IC ${signed(Number(stat.ic.toFixed(3)))}` : (n < 20 ? '积累中' : 'IC 不可算');
+  const hits = n && Number.isInteger(stat.calls) && stat.calls > 0 && Number.isInteger(stat.hit)
+    ? `命中 ${stat.hit}/${stat.calls}` : '暂无方向';
+  return `<div>未来 ${horizon} 日<b>${correlation}</b><small>${n} 个样本</small><small>${hits}</small></div>`;
+}
+
+function renderForward(validation, latest) {
+  const panel = document.getElementById('forward-validation');
+  panel.hidden = !latest;
+  if (!latest) {
+    panel.innerHTML = '';
+    return;
+  }
+  const connected = validation?.version === 1 && Array.isArray(validation.rows);
+  const rows = (connected ? validation.rows : [])
+    .filter(row => row && Object.hasOwn(TRACKED, row.sector) && typeof row.date === 'string')
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const stamp = connected
+    ? `${rows.length ? '' : '等待首批样本 · '}更新于 ${escapeText(validation.updated_at || '—')}（北京时间）`
+    : '本机尚未接入验证记录';
+  let content = `<summary>LoRA 二版 · 独立前瞻验证 <small>${stamp}</small></summary>`;
+  if (!rows.length) {
+    const message = connected
+      ? `自 ${escapeText(validation.started)} 起积累新增样本，暂无可结算结果。`
+      : '等待独立验证数据。生产分数不会用于填补验证记录。';
+    panel.innerHTML = content + `<small>固定观察存储 7 日情绪水平和半导体 3 日变化速度。${message}</small>`;
+    return;
+  }
+  const date = rows[0].date;
+  content += `<small>自 ${escapeText(validation.started)} 起仅验证新增信号，不影响生产评分。最新报告日 ${escapeText(date)}</small>`;
+  const experiments = Object.entries(TRACKED).map(([key, name]) => {
+    const row = rows.find(item => item.sector === key && item.date === date);
+    const lock = row?.locked_at ? `锁定于 ${escapeText(row.locked_at)}` : '';
+    return `<section class="experiment">
+      <h3>${name}<strong>${lockedValue(row)}</strong></h3>
+      ${row?.reason ? `<p>${escapeText(row.reason)}</p>` : ''}
+      <small>${lock}</small>
+      <div class="outcomes">${HORIZONS.map(h => forwardStats(validation.stats?.[key]?.[h], h)).join('')}</div>
+    </section>`;
+  });
+  content += `<div class="experiments">${experiments.join('')}</div>
+    <small>每个期限累计 20 个有效样本后显示信号和收益的秩相关 IC。正值表示同向，负值表示反向。命中按非零信号与非零收益同方向计算。</small>`;
+  const dates = [...new Set(rows.map(row => row.date))].slice(0, 20);
+  const body = rows.filter(row => dates.includes(row.date)).map(row => `<tr>
+      <td>${escapeText(row.date)}</td><td>${TRACKED[row.sector]}</td>
+      <td>${lockedValue(row)}</td><td>${escapeText(row.entry || '—')}</td>
+      ${HORIZONS.map(h => `<td>${realizedReturn(row, h)}</td>`).join('')}
+      <td>${escapeText(row.reason || row.locked_at || '—')}</td>
+    </tr>`).join('');
+  content += `<details class="ledger"><summary>最近 ${dates.length} 个报告日的锁定值与实际涨跌幅</summary>
+      <div class="ledger-scroll" tabindex="0" role="region" aria-label="信号结算明细">
+        <table><thead><tr><th>报告日</th><th>指标</th><th>锁定值</th><th>开盘日</th>
+          <th>1 日</th><th>3 日</th><th>5 日</th><th>说明或锁定时间</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
+    </details>`;
+  panel.innerHTML = content;
+}
+
+function renderDailyReport(data) {
+  const dateSelect = document.getElementById('history-date');
+  const snapshots = data.model_daily_snapshots?.[PRODUCTION_PROFILE] || [];
+  const modelHistory = data.model_sector_history?.[PRODUCTION_PROFILE] || {};
+  // 采集日可能比最新判定更晚。缺少当日日报时保留空白，不沿用旧分数。
   const collection = data.collection_health;
   const collected = Object.keys(collection || {}).sort();
+  const dates = new Set(snapshots.map(day => day.date));
   if (collected.length) dates.add(collected.at(-1));
-  if (!data.model_daily_snapshots) {
-    for (const batch of batches.values()) dates.add(batch.comparison_date || comparison.comparison_date);
-  }
-  if (data.latest?.date && (!active || data.latest.profile)) dates.add(data.latest.date);
-  let activeDate = [...dates].filter(Boolean).sort().at(-1) || comparison.comparison_date || '';
-  if (activeDate) dates.add(activeDate);
+  if (data.latest?.profile === PRODUCTION_PROFILE && data.latest.date) dates.add(data.latest.date);
+  const latestDate = [...dates].sort().at(-1) || '';
+  const latestScored = snapshots.filter(s => Object.keys(s.sectors || {}).length).map(s => s.date).sort().at(-1);
+  // Give an explicit navigation option without carrying an old reading into a missing day.
+  const observed = historyThrough(modelHistory, latestDate, collection);
+  const storageReady = new Set((observed.storage || []).filter(r => Number.isFinite(r.trend7?.index)).map(r => r.date));
+  const completeDate = (observed.semiconductor || []).filter((r, i, records) =>
+    storageReady.has(r.date) && i > 0 && Number.isFinite(r.trend3?.index)
+    && Number.isFinite(records[i - 1].trend3?.index)
+    && Date.parse(r.date) - Date.parse(records[i - 1].date) === 86400000
+    && snapshots.some(day => day.date === r.date && day.sectors?.storage && day.sectors?.semiconductor)
+  ).at(-1)?.date;
+  let activeDate = latestDate;
   const cutoff = Date.parse(activeDate) - 29 * 86400000;
   for (const day of collected) {
     if (Date.parse(day) >= cutoff) dates.add(day);
   }
-  dateSelect.innerHTML = [...dates].filter(Boolean).sort().reverse().map(date =>
+  dateSelect.innerHTML = [...dates].sort().reverse().map(date =>
     `<option value="${date}">${date}${date === activeDate ? '（最新）' : ''}</option>`
   ).join('');
   document.getElementById('history-toolbar').style.display = activeDate ? 'flex' : 'none';
 
   function render() {
-    switcher.replaceChildren(...[...profiles].map(id => {
-      const button = document.createElement('button');
-      button.className = id === active ? 'active' : '';
-      button.setAttribute('aria-pressed', id === active);
-      const stamp = completed[id] || batches.get(id)?.completed_at;
-      button.textContent = profileName(id) + (stamp ? ` · 最新完成 ${stamp}` : '');
-      button.onclick = () => { active = id; render(); };
-      return button;
-    }));
-    const snapshot = snapshots[active]?.find(day => day.date === activeDate);
-    let sectors = snapshot?.sectors;
-    // 旧版静态载荷没有日报，只有日期、模型均匹配时才显示该批次的原始数据。
-    if ((!data.model_daily_snapshots || !active) && !sectors) {
-      const batch = batches.get(active);
-      if (batch && (batch.comparison_date || comparison.comparison_date) === activeDate) {
-        sectors = batch.sectors;
-      } else if (data.latest?.profile === active && data.latest?.date === activeDate) {
-        sectors = data.latest.sectors;
-      }
-    }
+    const snapshot = snapshots.find(day => day.date === activeDate);
+    const shortcut = document.getElementById('previous-report');
+    shortcut.hidden = !latestScored || (activeDate === latestDate && latestDate === latestScored);
+    const target = activeDate === latestDate ? latestScored : latestDate;
+    shortcut.textContent = activeDate === latestDate ? '查看最近有数据的一天 · ' + target : '返回最新报告日 · ' + target;
+    shortcut.onclick = () => { dateSelect.value = target; dateSelect.onchange(); };
+    const complete = document.getElementById('complete-report');
+    complete.hidden = !completeDate || activeDate !== latestDate || latestScored === completeDate;
+    complete.textContent = '查看存储和半导体指标齐全日 · ' + (completeDate || '—');
+    complete.onclick = () => { dateSelect.value = completeDate; dateSelect.onchange(); };
     const status = collectionStatus(collection, activeDate);
-    const modelHistory = active ? data.model_sector_history?.[active] : data.sector_history;
-    const history = historyThrough(modelHistory || {}, activeDate, collection);
+    const history = activeDate === latestDate ? observed : historyThrough(modelHistory, activeDate, collection);
     renderCollection(activeDate, status);
-    renderCards({date: activeDate, profile: active, sectors: sectors || {}}, history, status);
-    renderCharts(history, activeDate, active);
+    renderForward(data.forward_validation, activeDate === latestDate);
+    renderCards(activeDate, snapshot?.sectors || {}, history, status);
+    renderCharts(history, activeDate);
   }
   dateSelect.onchange = () => { activeDate = dateSelect.value; render(); };
   render();
 }
 
-function renderCharts(history, date, profile) {
+function renderCharts(history, date) {
   sectorCharts.forEach(chart => chart.destroy());
   sectorCharts = [];
   if (typeof Chart === 'undefined') {
@@ -994,8 +1095,8 @@ function renderCharts(history, date, profile) {
 
     const color = SECTOR_COLORS[key] || '#94a3b8';
     const series = [
-      {label: '3 日趋势', field: 'trend3', borderColor: color, borderWidth: 2.5},
-      {label: '7 日背景', field: 'trend7', borderColor: '#e2e8f0', borderWidth: 2, borderDash: [5,4]},
+      {label: '3 日情绪', field: 'trend3', borderColor: color, borderWidth: 2.5},
+      {label: '7 日情绪', field: 'trend7', borderColor: '#e2e8f0', borderWidth: 2, borderDash: [5,4]},
       {label: '单日原始分', borderColor: '#94a3b8', borderWidth: 1},
     ];
     const reading = (row, dataset) => dataset.field ? row[dataset.field] : row;
@@ -1028,7 +1129,10 @@ function renderCharts(history, date, profile) {
               title: items => records[items[0].dataIndex].date,
               label: ctx => {
                 const sample = reading(records[ctx.dataIndex], ctx.dataset);
-                return `${ctx.dataset.label}  ${signed(ctx.parsed.y)} · ${sample.post_count ?? '—'} 条观点`;
+                const label = `${ctx.dataset.label}  ${signed(ctx.parsed.y)} · ${sample.post_count ?? '—'} 条观点`;
+                if (!ctx.dataset.field) return label;
+                const stats = trendStats(records[ctx.dataIndex], records, ctx.dataset.field);
+                return [label, `速度 ${signed(stats.speed)} 点/日 · 百分位 ${percentage(stats.percentile)}`];
               },
               afterBody: items => {
                 const i = items[0].dataIndex;
@@ -1059,7 +1163,7 @@ function renderCharts(history, date, profile) {
     }));
   }
   document.getElementById('chart-caption').textContent = [
-    profile ? profileName(profile) : '日常批次',
+    'Mac mini 判定',
     date ? `截至 ${date}` : '',
     sectorCharts.length ? '单日分仅作参考，缺失或不合格的趋势留空' : '暂无可展示的板块曲线',
   ].filter(Boolean).join(' · ');
@@ -1263,12 +1367,14 @@ function renderKeywordHistory(data) {
   const panel = document.getElementById('keyword-panel');
   const toolbar = document.getElementById('keyword-toolbar');
   const stage = document.getElementById('keyword-stage');
-  const keywordHistory = data.keyword_history || {};
-  const sectors = Object.keys(keywordHistory).filter(key => (keywordHistory[key]?.keywords || []).length);
+  const keywordHistory = data.production_summary?.production_profile === PRODUCTION_PROFILE
+    ? data.keyword_history || {} : {};
+  const sectors = Object.keys(keywordHistory).filter(key =>
+    keywordHistory[key]?.analysis_profile === PRODUCTION_PROFILE && keywordHistory[key].keywords?.length);
   const KEYWORD_PREVIEW_COUNT = 6;
 
   if (!sectors.length) {
-    panel.innerHTML = '<h3>🧭 关键词日线 / 周线</h3><div class="loading">暂无关键词历史数据，先运行一轮带 MySQL 的 pipeline.py</div>';
+    panel.innerHTML = '<h3>🧭 关键词日线 / 周线</h3><div class="loading">暂无 Mac mini 关键词历史数据</div>';
     return;
   }
 
@@ -1363,9 +1469,10 @@ function renderKeywordHistory(data) {
         const rows = recordMap[keyword] || [];
         const latest = rows[rows.length - 1];
         const prev = rows[rows.length - 2];
-        const delta = latest && prev ? Number((latest.index - prev.index).toFixed(1)) : null;
+        const delta = latest && prev && !!latest.direction_only === !!prev.direction_only
+          ? Number((latest.index - prev.index).toFixed(1)) : null;
         const deltaClass = delta == null ? 'flat' : (delta > 0 ? 'up' : (delta < 0 ? 'down' : 'flat'));
-        const deltaText = delta == null ? '新增' : `${delta > 0 ? '+' : ''}${delta}`;
+        const deltaText = !latest ? '暂无观点' : delta == null ? '新增' : `${delta > 0 ? '+' : ''}${delta}`;
         return `
           <div class="keyword-mini-card">
             <div class="keyword-mini-info">
@@ -1452,6 +1559,13 @@ function renderKeywordHistory(data) {
   renderSectorCards(activeSector);
 }
 
+function renderDashboard(data) {
+  applySectorCatalog(data.sector_catalog);
+  renderProductionSummary(data);
+  renderDailyReport(data);
+  renderKeywordHistory(data);
+}
+
 // 加载数据
 fetch('/api/dashboard-data', {cache: 'no-store'})
   .then(async response => {
@@ -1459,16 +1573,10 @@ fetch('/api/dashboard-data', {cache: 'no-store'})
     if (!response.ok) throw new Error(payload.error || `看板 API 请求失败 (${response.status})`);
     return payload;
   })
-  .then(data => {
-    applySectorCatalog(data.sector_catalog);
-    renderProductionSummary(data);
-    renderModelSwitcher(data);
-    renderModelComparison(data);
-    renderKeywordHistory(data);
-  })
+  .then(renderDashboard)
   .catch(err => {
-    document.getElementById('cards').innerHTML = 
-      `<div class="loading">⚠️ 数据加载失败: ${err.message}<br>请先运行 pipeline.py 生成数据</div>`;
+    document.getElementById('pipeline-grid').textContent = '无法读取判定进度';
+    document.getElementById('cards').textContent = `数据加载失败，${err.message}`;
   });
 </script>
 </body>

@@ -30,23 +30,12 @@ except ImportError:  # pragma: no cover - 运行时依赖
 _ad = get_anti_detection()
 
 SEARCH_KEYWORDS = get_keywords()
-SECTOR_HINTS = get_keywords()
-
-INVESTMENT_HINTS = [
-    "etf", "基金", "股票", "a股", "港股", "美股", "买", "卖", "上车", "建仓", "加仓", "减仓",
-    "抄底", "追高", "止盈", "止损", "定投", "满仓", "清仓", "行情", "估值", "业绩", "财报",
-    "涨", "跌", "反弹", "回调", "新高", "逻辑", "景气", "龙头", "概念", "板块", "爆发", "起飞",
-]
-
-LOW_QUALITY_PATTERNS = [
-    r"^\d{1,2}分钟前$",
-    r"^\d{1,2}小时前$",
-    r"^\d{1,2}-\d{1,2}$",
-    r"^[A-Za-z0-9_]{1,24}\s+\d{1,2}分钟前$",
-    r"^[A-Za-z0-9_]{1,24}\s+\d{1,2}小时前$",
-    r"^(今日|今天|昨天)?(分享|记录|日常|生活)$",
-    r"^(回来了|冲呀|姐妹们|家人们)[!！,.，]*$",
-]
+XHS_PLACEHOLDER = re.compile(
+    r"刚刚|\d+\s*(?:秒|分钟|小时|天)前|(?:(?:今天|昨天)\s*)?\d{1,2}:\d{2}"
+    r"|(?:\d{4}[-/.])?\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?"
+    r"|展开全文|查看全文|加载中[.。…]*|该笔记已删除|笔记已删除|该内容暂时无法查看"
+    r"|[.。…，,、?!？！\-_\s]+"
+)
 
 OUTPUT_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "xhs_posts.json")
 DEFAULT_SESSION_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".xhs_session")
@@ -260,12 +249,17 @@ def _debug_dump_dir() -> Optional[str]:
 
 def _extract_posts_from_html(html: str, keyword: str, limit: int) -> List[Dict]:
     note_ids = re.findall(r'"note_id":"([^"]+)"', html)
-    titles = re.findall(r'"display_title":"([^"]+)"', html)
+    titles = re.findall(r'"display_title":("(?:\\.|[^"\\])*")', html)
     posts = []
 
     for i, raw_title in enumerate(titles[:limit]):
-        title = raw_title.encode("utf-8").decode("unicode_escape", errors="ignore")
+        try:
+            title = json.loads(raw_title)
+        except json.JSONDecodeError:
+            title = ""  # Keep the note ID so its detail page can still supply text.
         note_id = note_ids[i] if i < len(note_ids) else ""
+        if not title and not note_id:
+            continue
         posts.append(
             {
                 "id": note_id or fallback_id("xiaohongshu", title=title),
@@ -280,56 +274,23 @@ def _extract_posts_from_html(html: str, keyword: str, limit: int) -> List[Dict]:
     return posts
 
 
-def _normalize_text(text: str) -> str:
-    return re.sub(r"\s+", "", (text or "")).lower()
-
-
-def _title_contains_keyword(title: str, keyword: str) -> bool:
-    normalized_title = _normalize_text(title)
-    normalized_keyword = _normalize_text(keyword)
-    if not normalized_title or not normalized_keyword:
-        return False
-    return normalized_keyword in normalized_title
-
-
-def _looks_like_low_quality_xhs_title(title: str) -> bool:
-    compact = re.sub(r"\s+", "", title or "")
-    if len(compact) < 4:
-        return True
-    return any(re.search(pattern, compact, re.I) for pattern in LOW_QUALITY_PATTERNS)
-
-
-def _is_relevant_xhs_post(post: Dict, sector: str, keyword: str) -> bool:
-    title = (post.get("title") or "").strip()
-    if not title or _looks_like_low_quality_xhs_title(title):
-        return False
-
-    title_norm = _normalize_text(title)
-    sector_hints = [kw.lower() for kw in SECTOR_HINTS.get(sector, [])]
-    investment_hints = [kw.lower() for kw in INVESTMENT_HINTS]
-    keyword_norm = _normalize_text(keyword)
-
-    keyword_hit = bool(keyword_norm) and keyword_norm in title_norm
-    sector_hit = any(hint in title_norm for hint in sector_hints)
-    invest_hit = any(hint in title_norm for hint in investment_hints)
-
-    # 标题本身命中完整搜索词，且同时带行业词/投资词，优先保留。
-    if keyword_hit and (sector_hit or invest_hit):
-        return True
-
-    # 行业词 + 投资词同时命中，通常是我们想要的讨论。
-    if sector_hit and invest_hit:
-        return True
-
-    # 某些存储/半导体词本身已很强，允许只靠行业词通过。
-    strong_sector_markers = {
-        "hbm", "dram", "nand", "海力士", "sk海力士", "美光", "三星存储", "长鑫存储",
-        "兆易创新", "西部数据", "闪迪", "存储芯片", "半导体", "芯片", "纳斯达克", "黄金etf", "光模块",
-    }
-    if any(marker.lower() in title_norm for marker in strong_sector_markers):
-        return True
-
-    return False
+def clean_xhs_notes(notes: List[Dict]) -> List[Dict]:
+    """只排除空白、页面占位符和重复笔记。板块相关性由模型结合正文判定。"""
+    unique = {}
+    garbage = 0
+    for note in notes:
+        title = (note.get("title") or "").strip()
+        content = (note.get("content") or "").strip()
+        if not any(text and not XHS_PLACEHOLDER.fullmatch(text) for text in (title, content)):
+            garbage += 1
+            continue
+        key = note.get("id") or note.get("url") or (title, content)
+        if key not in unique or len(content) > len(unique[key].get("content") or ""):
+            unique[key] = note
+    duplicates = len(notes) - garbage - len(unique)
+    if garbage or duplicates:
+        print(f"    [XHS] 过滤垃圾 {garbage} 条，去重 {duplicates} 条，保留 {len(unique)} 条")
+    return list(unique.values())
 
 
 async def _extract_posts_from_dom(page, keyword: str, limit: int) -> List[Dict]:
@@ -349,16 +310,17 @@ async def _extract_posts_from_dom(page, keyword: str, limit: int) -> List[Dict]:
         for (const el of document.querySelectorAll(selector)) {
           const href = el.getAttribute('href') || '';
           const text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
-          if (!href || !text || text.length < 2) continue;
+          if (!href) continue;
           if (href.includes('/user/profile/')) continue;
           if (!href.includes('/explore/') && !href.includes('/search_result/')) continue;
-          const key = href + '|' + text;
+          const card = el.closest('section, [class*="note-item"], [class*="feed-item"], [class*="note-card"]') || el.parentElement;
+          const title = text || card?.querySelector('.title, [class*="note-title"]')?.innerText?.trim() || '';
+          const key = href.split(/[?#]/)[0];
           if (seen.has(key)) continue;
           seen.add(key);
-          const card = el.closest('section, [class*="note-item"], [class*="feed-item"], [class*="note-card"]') || el.parentElement;
           const cardText = (card?.innerText || card?.textContent || '').trim().replace(/\s+/g, ' ');
           const dateMatch = cardText.match(/(刚刚|\d+\s*(?:秒|分钟|小时)前|(?:今天|昨天)\s*\d{1,2}:\d{1,2}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{1,2})?|\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{1,2})?)/);
-          results.push({ href, title: text, date: dateMatch ? dateMatch[1] : '' });
+          results.push({ href, title, date: dateMatch ? dateMatch[1] : '' });
           if (results.length >= limit) return results;
         }
       }
@@ -370,8 +332,6 @@ async def _extract_posts_from_dom(page, keyword: str, limit: int) -> List[Dict]:
     for item in raw_items:
         href = item.get("href", "")
         title = item.get("title", "").strip()
-        if not title:
-            continue
         if "/user/profile/" in href:
             continue
         if "/explore/" not in href and "/search_result/" not in href:
@@ -637,7 +597,7 @@ async def _extract_xhs_detail_post(page) -> Dict[str, str]:
             for (const selector of selectors) {
               for (const node of document.querySelectorAll(selector)) {
                 const text = norm(node.innerText || node.textContent || '');
-                if (text.length >= 8) values.push(text);
+                if (text) values.push(text);
               }
             }
             values.sort((a, b) => b.length - a.length);
@@ -692,7 +652,7 @@ async def _enrich_xhs_posts_with_detail(detail_page, posts: List[Dict], keyword:
             await asyncio.sleep(float(os.environ.get("XHS_DETAIL_WAIT_SECONDS", _detail_wait_seconds())))
             detail = await _extract_xhs_detail_post(detail_page)
             detail_content = re.sub(r"\s+", " ", (detail.get("content") or "")).strip()
-            if len(detail_content) < 20:
+            if not detail_content or XHS_PLACEHOLDER.fullmatch(detail_content):
                 continue
 
             post["content"] = detail_content[:4000]
@@ -715,20 +675,6 @@ async def _enrich_xhs_posts_with_detail(detail_page, posts: List[Dict], keyword:
                     f.write(f"url={url}\\nerror={e}\\n")
             continue
     return posts
-
-
-def _keyword_match_ratio(posts: List[Dict], keyword: str) -> float:
-    if not posts:
-        return 0.0
-    chars = {ch for ch in keyword if ch.strip()}
-    if not chars:
-        return 0.0
-    matched = 0
-    for post in posts:
-        title = post.get("title", "")
-        if any(ch in title for ch in chars):
-            matched += 1
-    return matched / len(posts)
 
 
 def _resolve_user_data_dir() -> Tuple[str, bool]:
@@ -924,11 +870,6 @@ async def _search_xhs_on_page(page, keyword: str, limit: int = 10, reuse_page: b
             print(f"    ⚠️ 命中了首页推荐流，丢弃本次结果")
             return []
 
-        ratio = _keyword_match_ratio(posts, keyword)
-        if posts and ratio < 0.15:
-            print(f"    ⚠️ 结果与关键词相关性过低 ({ratio:.0%})，丢弃本次结果")
-            return []
-
         posts = await _enrich_xhs_posts_with_detail(debug_dir=debug_dir, detail_page=detail_page, posts=posts, keyword=keyword)
 
         print(f"    '{keyword}' → {len(posts)}条")
@@ -938,7 +879,7 @@ async def _search_xhs_on_page(page, keyword: str, limit: int = 10, reuse_page: b
         raise
     except Exception as e:
         print(f"    ❌ {keyword}: {e}")
-        return posts
+        return []
 
 
 async def _launch_xhs_context():
@@ -964,7 +905,8 @@ async def search_xhs(keyword: str, limit: int = 10) -> List[Dict]:
         await _close_extra_blank_pages(browser, page)
         detail_page = await browser.new_page()
         await _ensure_home_page(page)
-        return await _search_xhs_on_page(page, keyword, limit=limit, reuse_page=False, detail_page=detail_page)
+        notes = await _search_xhs_on_page(page, keyword, limit=limit, reuse_page=False, detail_page=detail_page)
+        return clean_xhs_notes(notes)
     finally:
         if browser is not None:
             await browser.close()
@@ -1000,11 +942,7 @@ async def _collect_all_async() -> Dict[str, List[Dict]]:
                     await _close_extra_blank_pages(browser, page, detail_page)
                     await _ensure_home_page(page)
                     notes = await _search_xhs_on_page(page, kw, limit=8, reuse_page=True, detail_page=detail_page)
-                    filtered_notes = [note for note in notes if _is_relevant_xhs_post(note, sector_key, kw)]
-                    dropped = len(notes) - len(filtered_notes)
-                    if dropped > 0:
-                        print(f"    [XHS-{sector_key}] '{kw}' 过滤掉 {dropped} 条弱相关结果")
-                    all_notes.extend(filtered_notes)
+                    all_notes.extend(notes)
                     _ad.sleep_like_human("search")
                 except XhsVerificationRequired as e:
                     print(f"  ⚠️ {e}")
@@ -1019,15 +957,7 @@ async def _collect_all_async() -> Dict[str, List[Dict]]:
                     except Exception:
                         pass
 
-            seen = set()
-            unique = []
-            for note in all_notes:
-                dedupe_key = note.get("id") or note.get("title")
-                if dedupe_key in seen:
-                    continue
-                seen.add(dedupe_key)
-                unique.append(note)
-            result[sector_key] = unique
+            result[sector_key] = clean_xhs_notes(all_notes)
             if verification_blocked:
                 break
     finally:

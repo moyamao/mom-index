@@ -1,15 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PYTHON="$ROOT_DIR/.venv/bin/python"
-mkdir -p "$ROOT_DIR/logs"
-
-if [[ ! -x "$PYTHON" ]]; then
-  PYTHON="$(command -v python3)"
-fi
-
-exec caffeinate -dimsu "$PYTHON" -u "$ROOT_DIR/scripts/run_27b_analysis.py" \
-  --python "$PYTHON" \
-  --days 14 \
-  --limit 5000
+# Existing LaunchAgents may still point here after a code update.
+echo "MacBook 27B 定时任务已停用，跳过本机分析和云端裁决。"
+exit 0

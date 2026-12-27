@@ -18,12 +18,12 @@ from analyzer.index_calculator import (
     compute_sector_index, add_record, get_dashboard_data, SECTOR_NAMES
 )
 from storage.mysql_store import (
-    mysql_enabled, persist_pipeline_run, fetch_keyword_history, fetch_model_comparison,
+    mysql_enabled, persist_pipeline_run, fetch_production_rows, build_keyword_history,
     fetch_latest_collection_today, filter_posts_pending_analysis, persist_standalone_analysis,
     fetch_production_summary,
 )
 from keyword_config import get_keywords, get_sector_catalog
-from runtime_config import ini_get, ini_get_bool, ini_get_int, assert_collection_role as _assert_collection_role
+from runtime_config import PRODUCTION_PROFILE, R2_VERSION, ini_get, ini_get_bool, ini_get_int, assert_collection_role as _assert_collection_role
 from post_time import normalize_social_datetime, beijing_now, report_day
 from local_llm_runtime import local_llm_for_analysis
 
@@ -37,13 +37,13 @@ def _build_post_detail_dataset(all_posts: dict, analysis_results: dict) -> dict:
     analysis_lookup = {}
     for sector, results in analysis_results.items():
         for item in results:
-            analysis_lookup[(sector, str(item.post_id))] = item
+            analysis_lookup[(sector, item.platform, str(item.post_id))] = item
 
     items = []
     for sector, posts in all_posts.items():
         for post in posts:
             post_id = str(post.get("id", "") or "")
-            analysis = analysis_lookup.get((sector, post_id))
+            analysis = analysis_lookup.get((sector, post.get("platform") or "unknown", post_id))
             title = post.get("title", "") or ""
             content = post.get("content", "") or ""
             title_compact = re.sub(r"\s+", "", title)
@@ -103,6 +103,16 @@ def _build_post_detail_dataset(all_posts: dict, analysis_results: dict) -> dict:
                 "source_date": getattr(analysis, "source_date", "") or "",
                 "source_datetime": getattr(analysis, "source_datetime", "") or "",
             })
+            if getattr(analysis, "prompt_version", "") == R2_VERSION:
+                item = items[-1]
+                valid = analysis.sentiment_source == "llm"
+                item.update(direction_only=True, prompt_version=R2_VERSION,
+                            owner=analysis.level if valid else None,
+                            emotion=analysis.sentiment_label if valid else None)
+                for key in ("newbie_score", "newbie_confidence", "level", "sentiment_confidence",
+                            "emotion_intensity", "emotion_tags", "intent", "intent_strength",
+                            "position_status", "market_outlook", "sentiment_score", "sentiment_label"):
+                    item.pop(key)
 
     items.sort(
         key=lambda item: (
@@ -454,8 +464,7 @@ def run_pipeline(*, xueqiu_days=None):
         raise RuntimeError("搜索有返回，但指定时间内没有可用的新帖，本次未写入")
 
     if mysql_enabled():
-        from analyzer.llm_sentiment import llm_profile
-        all_posts, pending_stats = filter_posts_pending_analysis(all_posts, llm_profile())
+        all_posts, pending_stats = filter_posts_pending_analysis(all_posts, PRODUCTION_PROFILE)
         print(
             "  [模型去重] "
             f"待分析 {pending_stats['pending']} 条；"
@@ -470,17 +479,13 @@ def run_pipeline(*, xueqiu_days=None):
         return
     
     # ===== 第2步: LLM分析 =====
-    print("🧠 第2步: LLM 多维度分析")
+    print("第2步: 14B LoRA R2 情绪方向判定")
     if total_collected:
         with local_llm_for_analysis():
-            analysis_results = analyze_all(all_posts)
+            analysis_results = analyze_all(all_posts, production=True)
     else:
         analysis_results = {sector: [] for sector in all_posts}
         print("  没有当前模型尚未分析的新帖子，跳过 LLM 启动")
-    
-    for sector, results in analysis_results.items():
-        news_count = sum(getattr(r, "content_type", "opinion") == "news" or r.level == "资讯帖" for r in results)
-        print(f"\n  [{SECTOR_NAMES.get(sector, sector)}] 共分析 {len(results)} 条，其中资讯 {news_count} 条")
     
     # ===== 第3步: 指数计算 =====
     print("\n📊 第3步: 指数计算")
@@ -492,10 +497,10 @@ def run_pipeline(*, xueqiu_days=None):
         sector_indices[sector] = result
         name = SECTOR_NAMES.get(sector, sector)
         d = result["details"]
-        print(
-            f"  {name:6s} 情绪 {result['index']:+6.1f}  "
-            f"[观点 {d.get('opinion_posts', 0)} / 资讯 {d.get('news_posts', 0)}]"
-        )
+        counts = d.get("llm_profile", {}).get("sentiment", {})
+        score = f"{result['index']:+.1f}" if d.get("opinion_posts") else "无有效样本"
+        print(f"  {name:6s} 情绪 {score}  [正面 {counts.get('positive', 0)} / 中性 {counts.get('neutral', 0)}"
+              f" / 负面 {counts.get('negative', 0)} / 跳过 {d.get('skipped_posts', 0)}]")
     
     # ===== 第4步: 存储历史 =====
     print("\n💾 第4步: 存储历史记录")
@@ -564,24 +569,20 @@ def run_pipeline(*, xueqiu_days=None):
     dashboard["history_latest"] = history.get("latest")
 
     # ===== 第5步: 输出前端数据 =====
-    try:
-        dashboard["keyword_history"] = fetch_keyword_history() if mysql_enabled() else {}
-    except Exception as e:
-        print(f"  ⚠️ 关键词历史加载失败: {e}")
-        dashboard["keyword_history"] = {}
-
     post_detail_dataset = _build_post_detail_dataset(all_posts, analysis_results)
-    from analyzer.platform_trends import fetch_platform_trends
+    from analyzer.platform_trends import build_platform_trends
     try:
-        dashboard["platform_sentiment_trends"] = fetch_platform_trends()
+        rows = fetch_production_rows()
+        dashboard["keyword_history"] = build_keyword_history(rows)
+        dashboard["platform_sentiment_trends"] = build_platform_trends(rows)
     except Exception as exc:
-        dashboard["platform_sentiment_trends"] = {"series": [], "note": "平台历史读取失败"}
-        print(f"  平台情绪历史读取失败: {exc}")
+        dashboard["keyword_history"] = {}
+        dashboard["platform_sentiment_trends"] = {"series": [], "note": "模型历史读取失败"}
+        print(f"  关键词和平台历史读取失败: {exc}")
     try:
-        dashboard["model_comparison"] = fetch_model_comparison() if mysql_enabled() else {"profiles": []}
         dashboard["production_summary"] = fetch_production_summary() if mysql_enabled() else {}
     except Exception as exc:
-        dashboard["model_comparison"] = {"profiles": [], "note": str(exc)}
+        dashboard["production_summary"] = {}
         print(f"  模型结果读取失败: {exc}")
 
     os.makedirs(DATA_DIR, exist_ok=True)
