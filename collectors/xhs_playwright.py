@@ -446,109 +446,86 @@ async def _click_first_visible(page, selectors: List[str], timeout_ms: int = 200
         return False
 
 
+_SORT_STEP = r"""
+({open, choose}) => {
+  const visible = el => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width >= 8 && rect.height >= 8 &&
+      style.display !== 'none' && style.visibility !== 'hidden';
+  };
+  const text = el => (el.textContent || '').replace(/\s+/g, '');
+  const selector = 'button, [role="button"], [role="option"], [role="radio"], li, a, div, span, label';
+  const elements = [...document.querySelectorAll(selector)];
+  const selected = (el, panel) => {
+    for (let node = el; node && node !== panel; node = node.parentElement) {
+      if (['aria-selected', 'aria-checked', 'aria-current', 'aria-pressed']
+            .some(attr => node.getAttribute(attr) === 'true') ||
+          ['active','checked','selected'].includes(node.getAttribute('data-state')) ||
+          /(^|[\s_-])(active|selected|checked)(?=$|[\s_-])/i.test(node.className || '')) return true;
+    }
+    return false;
+  };
+  const click = el => (el.closest('button, [role="button"], [role="option"], [role="radio"], li, a') || el).click();
+  for (const marker of elements.filter(el => text(el) === '排序依据' && visible(el))) {
+    let panel = marker.parentElement;
+    for (let depth = 0; panel && panel !== document.body && depth < 7; depth++, panel = panel.parentElement) {
+      if (!text(panel).includes('最新') || !/综合|最多点赞|最多评论/.test(text(panel))) continue;
+      const options = [...panel.querySelectorAll(selector)];
+      const option = name => options.filter(el => text(el) === name && visible(el)).pop();
+      const latest = option('最新');
+      if (!latest) continue;
+      const other = ['综合', '最多点赞', '最多评论', '最多收藏'].map(option).filter(Boolean);
+      if (selected(latest, panel) && !other.some(el => selected(el, panel))) return 'selected';
+      if (!choose) return 'unconfirmed';
+      click(latest);
+      return 'clicked';
+    }
+    return 'no_option';
+  }
+  const filter = elements.find(el => {
+    if (!['筛选','已筛选'].includes(text(el)) || !visible(el)) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.left >= window.innerWidth * 0.55 && rect.top <= window.innerHeight * 0.45;
+  });
+  if (!filter) return 'no_filter';
+  if (!open) return 'no_panel';
+  click(filter);
+  return 'opened';
+}
+"""
+
+
 async def _switch_to_latest_sort(page) -> bool:
-    """打开右侧筛选抽屉，并选择“排序依据 -> 最新”。"""
-    opened = await page.evaluate(
-        r"""
-        () => {
-          const visible = (el) => {
-            const rect = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            return rect.width >= 8 && rect.height >= 8 && style.display !== 'none' && style.visibility !== 'hidden';
-          };
-          const exactText = (el) => (el.innerText || el.textContent || '').replace(/\s+/g, '').trim();
-          const visibleTexts = [...document.querySelectorAll('body *')]
-            .filter((el) => visible(el))
-            .map((el) => exactText(el));
-          if (visibleTexts.includes('排序依据') && visibleTexts.includes('最多点赞') && visibleTexts.includes('最多评论')) {
-            return true;
-          }
-          const candidates = [...document.querySelectorAll('button, [role="button"], a, div, span')];
-          for (const node of candidates) {
-            if (!visible(node) || !['筛选', '已筛选'].includes(exactText(node))) continue;
-            const rect = node.getBoundingClientRect();
-            if (rect.left < window.innerWidth * 0.55 || rect.top > window.innerHeight * 0.45) continue;
-            const target = node.closest('button, [role="button"], a') || node;
-            target.click();
-            return true;
-          }
-          return false;
-        }
-        """
-    )
-    if not opened:
-        return False
-    await asyncio.sleep(0.8)
-    clicked = await page.evaluate(
-        r"""
-        () => {
-          const visible = (el) => {
-            const rect = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            return rect.width >= 8 && rect.height >= 8 && style.display !== 'none' && style.visibility !== 'hidden';
-          };
-          const compact = (el) => (el.innerText || el.textContent || '').replace(/\s+/g, '').trim();
-          const markers = [...document.querySelectorAll('body *')].filter((el) => visible(el) && compact(el) === '排序依据');
-          for (const marker of markers) {
-            let panel = marker.parentElement;
-            for (let depth = 0; panel && depth < 7; depth += 1, panel = panel.parentElement) {
-              const panelText = compact(panel);
-              if (!panelText.includes('最多点赞') || !panelText.includes('最多评论')) continue;
-              const latest = [...panel.querySelectorAll('button, [role="button"], li, div, span')]
-                .find((el) => visible(el) && compact(el) === '最新');
-              if (!latest) continue;
-              const target = latest.closest('button, [role="button"], li') || latest;
-              target.click();
-              return true;
-            }
-          }
-          return false;
-        }
-        """
-    )
-    if not clicked:
-        return False
-    await asyncio.sleep(1.5)
-    html = await page.content()
-    if not _is_search_page(page.url, html) or _is_home_feed(page.url, html):
-        return False
-    return await page.evaluate(
-        r"""
-        () => {
-          const compact = (el) => (el.innerText || el.textContent || '').replace(/\s+/g, '').trim();
-          const visible = (el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width >= 8 && rect.height >= 8 && getComputedStyle(el).visibility !== 'hidden';
-          };
-          for (const marker of [...document.querySelectorAll('body *')]) {
-            if (!visible(marker) || compact(marker) !== '排序依据') continue;
-            let panel = marker.parentElement;
-            for (let depth = 0; panel && depth < 7; depth += 1, panel = panel.parentElement) {
-              if (!compact(panel).includes('最多点赞')) continue;
-              const choices = [...panel.querySelectorAll('button, [role="button"], li, div, span')];
-              const latest = choices.find((el) => visible(el) && compact(el) === '最新');
-              const general = choices.find((el) => visible(el) && compact(el) === '综合');
-              if (!latest) continue;
-              const target = latest.closest('button, [role="button"], li') || latest;
-              const classes = `${target.className || ''} ${target.parentElement?.className || ''}`.toLowerCase();
-              const explicit = target.getAttribute('aria-selected') === 'true' ||
-                target.getAttribute('aria-current') === 'true' ||
-                ['active', 'checked', 'selected'].includes(target.getAttribute('data-state')) ||
-                /(active|selected|checked)/.test(classes);
-              if (explicit) return true;
-              if (general) {
-                const latestStyle = getComputedStyle(latest);
-                const generalStyle = getComputedStyle(general);
-                if (latestStyle.color !== generalStyle.color ||
-                    latestStyle.backgroundColor !== generalStyle.backgroundColor ||
-                    latestStyle.fontWeight !== generalStyle.fontWeight) return true;
-              }
-            }
-          }
-          return false;
-        }
-        """
-    )
+    """只在搜索结果页确认最新状态；面板自动收起时允许重新打开一次。"""
+    opened = clicked = False
+    reasons = {
+        "no_filter": "未找到筛选入口",
+        "no_panel": "排序面板未展开",
+        "opened": "等待排序面板超时",
+        "no_option": "未找到最新选项",
+        "unconfirmed": "最新选项未显示选中状态",
+        "clicked": "等待排序结果超时",
+    }
+    # Poll the local DOM only. Do not submit another search or toggle a pending click.
+    for _ in range(16):
+        state = await page.evaluate(_SORT_STEP, {"open": not opened, "choose": not clicked})
+        if state == "selected":
+            html = await page.content()
+            if _is_search_page(page.url, html) and not _is_home_feed(page.url, html):
+                return True
+            print("    [XHS] 排序检查：当前不是搜索结果页")
+            return False
+        if state == "opened":
+            opened = True
+        elif state == "clicked":
+            clicked = True
+            opened = False
+            await asyncio.sleep(1.5)
+            continue
+        await asyncio.sleep(0.4)
+    print(f"    [XHS] 排序检查：{reasons[state]}")
+    return False
 
 
 async def _navigate_via_search_ui(page, keyword: str, go_home: bool = True) -> None:
@@ -786,9 +763,9 @@ async def _select_working_page(browser):
     return await browser.new_page()
 
 
-async def _close_extra_blank_pages(browser, keep_page) -> None:
+async def _close_extra_blank_pages(browser, keep_page, detail_page=None) -> None:
     for page in list(browser.pages):
-        if page == keep_page or page.is_closed():
+        if page == keep_page or page == detail_page or page.is_closed():
             continue
         current_url = (page.url or "").strip()
         if not current_url or current_url.startswith("about:blank"):
@@ -920,6 +897,10 @@ async def _search_xhs_on_page(page, keyword: str, limit: int = 10, reuse_page: b
                 print(f"    ⚠️ 直接搜索未提取到结果，切换 UI 搜索: {keyword}")
                 await _navigate_via_search_ui(page, keyword, go_home=not reuse_page)
                 await asyncio.sleep(float(os.environ.get("XHS_RENDER_WAIT_SECONDS", _render_wait_seconds())))
+                await _wait_for_verification(page, keyword)
+                if not await _switch_to_latest_sort(page):
+                    print(f"    [XHS] '{keyword}' UI 回退未确认最新排序，丢弃本次结果")
+                    return []
                 html = await page.content()
                 if debug_dir:
                     safe_keyword = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "_", keyword)[:40]
@@ -929,6 +910,8 @@ async def _search_xhs_on_page(page, keyword: str, limit: int = 10, reuse_page: b
                 posts = await _extract_posts_from_dom(page, keyword, limit)
                 if not posts:
                     posts = _extract_posts_from_html(html, keyword, limit)
+            except XhsVerificationRequired:
+                raise
             except Exception as ui_err:
                 print(f"    ⚠️ UI 搜索提取失败: {ui_err}")
 
@@ -1014,7 +997,7 @@ async def _collect_all_async() -> Dict[str, List[Dict]]:
                 try:
                     if page.is_closed():
                         page = await _select_working_page(browser)
-                    await _close_extra_blank_pages(browser, page)
+                    await _close_extra_blank_pages(browser, page, detail_page)
                     await _ensure_home_page(page)
                     notes = await _search_xhs_on_page(page, kw, limit=8, reuse_page=True, detail_page=detail_page)
                     filtered_notes = [note for note in notes if _is_relevant_xhs_post(note, sector_key, kw)]
