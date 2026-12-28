@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from analyzer.llm_analyzer import analyze_all
 from analyzer.model_privacy import PrivateEndpointError
-from runtime_config import PRODUCTION_PROFILE
+from runtime_config import PRODUCTION_PROFILE, R2_VERSION
 from scripts import web_server
 from storage import mysql_store
 
@@ -81,8 +81,12 @@ class ProductionReportTest(unittest.TestCase):
                          intent="neutral", level="资讯帖", raw_json='{"keyword":"黄金"}')
 
     def test_one_profile_and_latest_success_shared_by_all_charts(self):
-        self.cur.fetchall.return_value = [self.item, dict(self.item, sentiment_score=-1),
-                                          dict(self.item, post_id="b", content_type="news", keyword="金价")]
+        vote = dict(self.item, prompt_version=R2_VERSION, sentiment_label="positive", sentiment_confidence=0)
+        self.cur.fetchall.return_value = [
+            self.item, dict(vote, analysis_engine="llm_failed"), vote,
+            dict(vote, sentiment_label="negative"), dict(vote, post_id="b", content_type="news", keyword="金价"),
+            dict(self.item, post_id="older", post_datetime=datetime(2026, 12, 19, 10)),
+        ]
         with patch("storage.collection_health.fetch_collection_health", return_value={}), \
              patch.object(web_server, "list_sector_records", return_value=[]), \
              patch.object(mysql_store, "fetch_production_summary", return_value={}), \
@@ -92,12 +96,15 @@ class ProductionReportTest(unittest.TestCase):
         sql, args = self.cur.execute.call_args.args
         self.assertIn("a.analysis_profile=%s", sql)
         self.assertIn("a.analysis_engine='llm'", sql)
-        self.assertEqual(args, ("mini-14b",))
+        self.assertIn("a.prompt_version=%s", sql)
+        self.assertEqual(args[:2], ("mini-14b", R2_VERSION))
+        self.assertEqual(data["sentiment_version"], R2_VERSION)
+        self.assertEqual(len(data["model_daily_snapshots"][PRODUCTION_PROFILE]), 1)
         self.assertNotIn("model_comparison", data)
-        self.assertEqual(data["latest"]["sectors"]["gold"]["index"], 80)
-        self.assertEqual(data["keyword_history"]["gold"]["weekly"]["黄金"][0]["index"], 80)
+        self.assertEqual(data["latest"]["sectors"]["gold"]["index"], 100)
+        self.assertEqual(data["keyword_history"]["gold"]["weekly"]["黄金"][0]["index"], 100)
         self.assertEqual(data["keyword_history"]["gold"]["daily"]["金价"], [])
-        self.assertEqual(data["platform_sentiment_trends"]["series"][0]["records"][0]["sentiment_mean"], 80)
+        self.assertEqual(data["platform_sentiment_trends"]["series"][0]["records"][0]["sentiment_mean"], 100)
 
     def test_summary_uses_last_success_even_after_failure_and_reports_version(self):
         self.cur.fetchone.return_value = {"n": 4}
@@ -125,7 +132,6 @@ class ProductionReportTest(unittest.TestCase):
         self.assertEqual([a["sentiment_score"] for a in data["items"][0]["analyses"]], [.8])
 
     def test_r2_detail_and_dashboard_read_back_native_output(self):
-        from runtime_config import R2_VERSION
         self.cur.fetchone.return_value = self.item
         self.cur.fetchall.return_value = [
             dict(self.item, prompt_version=R2_VERSION, level="author", sentiment_label="positive",

@@ -44,7 +44,7 @@ class ModelSectorHistoryTest(unittest.TestCase):
         result = build_model_sector_history(rows)
 
         self.assertEqual(result["mini-14b"]["gold"], [
-            {"date": "2026-09-08", "index": -4.0, "post_count": 2},
+            {"date": "2026-09-08", "index": 20.0, "post_count": 2},
         ])
         self.assertEqual(result["macbook-27b"]["gold"][0]["index"], -40.0)
 

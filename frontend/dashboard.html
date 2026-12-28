@@ -505,7 +505,7 @@ summary:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; }
 
 <div class="header">
   <h1>市场情绪监控</h1>
-  <div class="subtitle">个人观点参与分析，资讯只计数</div>
+  <div class="subtitle">Mac mini 14B · R2 情绪方向指数</div>
   <div class="subtitle" id="update-time" style="margin-top:4px"></div>
   <div class="header-links">
     <a class="jump-link" href="#sector-charts">查看板块曲线</a>
@@ -532,8 +532,9 @@ summary:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; }
   <details id="forward-validation" class="forward" hidden></details>
   <!-- 各板块指数卡片 -->
   <div class="score-guide">
-    <h2>板块情绪 <span>生产 · mini-14b</span></h2>
-    <p>R2 方向指数 = 100 ×（正面帖 − 负面帖）/ 有效帖。中性计入，跳过不计入。变化速度为同一窗口与昨天的差值，单位为点/日。历史百分位比较此前 60 个自然日的同口径情绪，至少需要 20 个有效值。</p>
+    <h2>板块情绪 <span>R2 · 每帖等权</span></h2>
+    <p>指数 = 100 ×（正面帖 − 负面帖）÷ 有效帖。中性计入分母，资讯和跳过项不计入。3 日、7 日按窗口内的有效帖合并计算。缺少 R2 数据的日期留空。</p>
+    <p>变化速度为同一窗口相对昨天的变化，单位为点/日。历史百分位与此前 60 个自然日比较，至少需要 20 个有效值。</p>
   </div>
   <div class="cards" id="cards"></div>
 
@@ -637,7 +638,7 @@ function renderProductionSummary(data) {
     summary.model_name,
     summary.prompt_version && `提示词版本 ${summary.prompt_version}`,
     summary.version_since && `本版自 ${summary.version_since} 起使用`,
-    summary.older_versions && '更早批次使用过其他版本',
+    summary.older_versions && '累计进度含旧版本，情绪指数只用 R2',
     updated && `最近更新 ${updated}`,
   ].filter(Boolean).join(' · ');
 }
@@ -661,6 +662,8 @@ function collectionStatus(byDate, date) {
   if (complete) message = '三平台采集齐全';
   else if (runs === 0) message = '无采集批次';
   else if (missing.length) message = `缺源 · ${missing.map(key => PLATFORM_NAMES[key]).join('、')}`;
+  const recovered = SOURCES.filter(key => health?.recovered?.includes(key));
+  if (recovered.length) message += ` · 含补抓（${recovered.map(key => PLATFORM_NAMES[key]).join('、')}）`;
   return {counts, runs, message, complete};
 }
 
@@ -834,7 +837,7 @@ function renderCards(date, sectors, history, status) {
   document.getElementById('update-time').textContent =
     `Mac mini 判定 · 报告日 ${date || '—'}（北京时间）`;
   if (!Object.keys(sectors).length) {
-    container.innerHTML = `<div class="waiting">${date || ''} 暂无 Mac mini 判定结果，暂不显示板块指数。</div>`;
+    container.innerHTML = `<div class="waiting">${date || ''} 暂无 Mac mini 判定结果（R2），板块指数留空。</div>`;
     return;
   }
 
@@ -994,7 +997,7 @@ function renderForward(validation, latest) {
     return;
   }
   const date = rows[0].date;
-  content += `<small>自 ${escapeText(validation.started)} 起仅验证新增信号，不影响生产评分。最新报告日 ${escapeText(date)}</small>`;
+  content += `<small>自 ${escapeText(validation.started)} 起独立记录，最新报告日 ${escapeText(date)}。板块指数会随补抓更新，已锁定的信号和跳过记录保持原样。</small>`;
   const experiments = Object.entries(TRACKED).map(([key, name]) => {
     const row = rows.find(item => item.sector === key && item.date === date);
     const lock = row?.locked_at ? `锁定于 ${escapeText(row.locked_at)}` : '';

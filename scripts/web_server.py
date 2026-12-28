@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 sys.path.insert(0, ROOT)
 
 from keyword_config import list_keyword_records, list_sector_records, set_keyword, set_sector
-from runtime_config import PRODUCTION_PROFILE, ini_get, ini_get_bool, ini_get_int
+from runtime_config import PRODUCTION_PROFILE, R2_VERSION, ini_get, ini_get_bool, ini_get_int
 
 
 def _parse_keyword_update(payload):
@@ -63,7 +63,9 @@ def _apply_latest_model_snapshot(dashboard, snapshots, model_history):
 
 def _forward_validation():
     """An optional local export. Never expose the job's private ledger or trigger a run here."""
-    path = os.path.join(ROOT, "outputs", "sentiment-forward", "summary.json")
+    isolated = os.path.join(ROOT, "private", "forward-mini")
+    source = isolated if os.path.isfile(os.path.join(isolated, ".migration")) else ROOT
+    path = os.path.join(source, "outputs", "sentiment-forward", "summary.json")
     try:
         with open(path, encoding="utf-8") as fp:
             summary = json.load(fp)
@@ -75,42 +77,44 @@ def _forward_validation():
     return None
 
 
+def _apply_r2_indices(dashboard, rows, health, now):
+    """Build both views from R2 votes. The independently locked series is never an input."""
+    from analyzer.sector_trends import add_sector_trends
+    from storage.collection_health import health_for_day
+    from storage.mysql_store import build_model_daily_snapshots
+
+    # Keep a missed nightly batch visible once the Beijing 06:00 window closes.
+    expected = ((now - timedelta(hours=6)).date() - timedelta(days=1)).isoformat()
+    health.setdefault(expected, health_for_day(health, expected))
+    all_days = build_model_daily_snapshots(rows)
+    history = add_sector_trends(all_days, health)
+    cutoff = (now.date() - timedelta(days=29)).isoformat()
+    snapshots = {profile: [day for day in days if day["date"] >= cutoff]
+                 for profile, days in all_days.items()}
+    dashboard.update(sentiment_version=R2_VERSION, collection_health=health,
+                     model_daily_snapshots=snapshots, model_sector_history=history)
+    _apply_latest_model_snapshot(dashboard, snapshots, history)
+
+
 def _dashboard_payload():
     from analyzer.platform_trends import build_platform_trends
-    from analyzer.sector_trends import add_sector_trends
-    from storage.collection_health import fetch_collection_health, health_for_day
+    from storage.collection_health import fetch_collection_health
     from post_time import beijing_now
-    from storage.mysql_store import (
-        build_keyword_history, build_model_daily_snapshots, fetch_production_rows, fetch_production_summary,
-    )
-    # Never seed the live page from an old multi-model JSON export.
-    dashboard = {}
-    rows = fetch_production_rows()
-    all_days = build_model_daily_snapshots(rows)
+    from storage.mysql_store import build_keyword_history, fetch_production_rows, fetch_production_summary
+
     now = beijing_now()
+    rows = fetch_production_rows(now=now)
     try:
         health = fetch_collection_health()
     except Exception as exc:
         print(f"采集状态查询失败，暂停综合趋势 ({type(exc).__name__})", file=sys.stderr)
         health = {}
-    if health:
-        # A nightly run can finish after midnight. Once its window closes,
-        # show a missed batch rather than silently displaying an older day.
-        expected = ((now - timedelta(hours=6)).date() - timedelta(days=1)).isoformat()
-        health.setdefault(expected, health_for_day(health, expected))
-    dashboard["collection_health"] = health
-    model_history = add_sector_trends(all_days, health)
-    cutoff = (now.date() - timedelta(days=29)).isoformat()
-    snapshots = {profile: [day for day in days if day["date"] >= cutoff]
-                 for profile, days in all_days.items()}
-    dashboard["keyword_history"] = build_keyword_history(rows)
-    dashboard["model_daily_snapshots"] = snapshots
-    dashboard["production_summary"] = fetch_production_summary()
-    dashboard["platform_sentiment_trends"] = build_platform_trends(rows)
-    dashboard["model_sector_history"] = model_history
-    dashboard["forward_validation"] = _forward_validation()
-    dashboard["sector_catalog"] = list_sector_records(enabled_only=True)
-    _apply_latest_model_snapshot(dashboard, snapshots, model_history)
+    dashboard = dict(keyword_history=build_keyword_history(rows),
+                     production_summary=fetch_production_summary(),
+                     platform_sentiment_trends=build_platform_trends(rows),
+                     forward_validation=_forward_validation(),
+                     sector_catalog=list_sector_records(enabled_only=True))
+    _apply_r2_indices(dashboard, rows, health, now)
     return dashboard
 
 

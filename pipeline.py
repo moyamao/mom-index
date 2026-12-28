@@ -26,6 +26,7 @@ from keyword_config import get_keywords, get_sector_catalog
 from runtime_config import PRODUCTION_PROFILE, R2_VERSION, ini_get, ini_get_bool, ini_get_int, assert_collection_role as _assert_collection_role
 from post_time import normalize_social_datetime, beijing_now, report_day
 from local_llm_runtime import local_llm_for_analysis
+from storage.collection_lock import collection_lock
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
@@ -410,6 +411,7 @@ def _filter_recent_posts(all_posts: dict, now=None, *, supplement_days=None) -> 
     return filtered_posts, windows
 
 
+@collection_lock()
 def run_pipeline(*, xueqiu_days=None):
     """执行完整的数据采集→分析→指数计算流程"""
     _assert_collection_role()

@@ -240,7 +240,7 @@ test('Mac mini progress and keyword history render without secondary model contr
   assert.match(grid, /判定失败<\/span><strong>0</);
   assert.doesNotMatch(grid, /99/);
   assert.match(ui.get('pipeline-flow').textContent, /test-14b.*v3.*00:15:00/);
-  assert.match(ui.get('pipeline-flow').textContent, /2026-08-20.*更早批次使用过其他版本/);
+  assert.match(ui.get('pipeline-flow').textContent, /2026-08-20.*累计进度含旧版本，情绪指数只用 R2/);
   assert.doesNotMatch(ui.get('pipeline-flow').textContent, /00:33:00/);
   assert.match(ui.get('keyword-mini-grid-gold').innerHTML, /黄金/);
   assert.equal(ui.get('keyword-mini-gold-0').chart.data.datasets[0].data[0], 12);

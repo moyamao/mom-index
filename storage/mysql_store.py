@@ -272,6 +272,7 @@ def _ensure_tables(cur) -> None:
 
 
 def _insert_run(cur, dashboard: Dict, sector_indices: Dict, total_posts: int) -> int:
+    notes = {"xueqiu": "mom-index supplement xueqiu", "recovery": "mom-index recovery"}
     cur.execute(
         """
         INSERT INTO mom_index_runs (run_at, total_posts, sector_count, note, dashboard_json, sector_indices_json)
@@ -281,7 +282,7 @@ def _insert_run(cur, dashboard: Dict, sector_indices: Dict, total_posts: int) ->
             dashboard.get("latest", {}).get("timestamp") or beijing_now().strftime("%Y-%m-%d %H:%M:%S"),
             total_posts,
             len(sector_indices),
-            "mom-index supplement xueqiu" if dashboard.get("collection_scope") == "xueqiu" else "mom-index pipeline",
+            notes.get(dashboard.get("collection_scope"), "mom-index pipeline"),
             json.dumps(dashboard, ensure_ascii=False),
             json.dumps(sector_indices, ensure_ascii=False),
         ),
@@ -793,6 +794,7 @@ def fetch_latest_collection_today() -> Optional[Dict]:
                 WHERE r.run_at >= CURDATE()
                   AND r.run_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
                   AND COALESCE(r.note, '') <> 'mom-index supplement xueqiu'
+                  AND COALESCE(r.note, '') <> 'mom-index recovery'
                   AND EXISTS (
                       SELECT 1 FROM mom_index_posts p WHERE p.run_id = r.id
                   )
@@ -999,7 +1001,8 @@ def _parse_post_day(post_datetime, post_date: str) -> Optional[date]:
 
 def _to_analysis_like(row: Dict) -> SimpleNamespace:
     score = float(row.get("sentiment_score") or 0)
-    label = row.get("sentiment_label") or "neutral"
+    # Absence of an R2 direction is not a neutral vote.
+    label = row.get("sentiment_label") or ("skip" if row.get("prompt_version") == R2_VERSION else "neutral")
     legacy = row.get("analysis_profile") in (None, "", "legacy")
     if legacy and label == "neutral" and score:
         label = "greed" if score > 0 else "fear"
@@ -1583,45 +1586,51 @@ def fetch_model_daily_snapshots(days: Optional[int] = 30) -> Dict:
     return build_model_daily_snapshots(fetch_production_rows(days))
 
 
-def fetch_production_rows(days: Optional[int] = None) -> List[Dict]:
-    """One read of the latest successful mini verdicts for all dashboard charts."""
+def read_r2_dashboard_rows(cur, now, *, start_day=None, preview=False) -> List[Dict]:
+    """Latest successful R2 verdict per post, shared by the live and offline views."""
+    # Offline snapshots do not need keywords or identifiable site IDs.
+    identity = "SHA2(a.post_id,256) AS post_id" if preview else """a.post_id,
+        CASE WHEN JSON_VALID(p.raw_json)
+             THEN JSON_UNQUOTE(JSON_EXTRACT(p.raw_json, '$.keyword')) END AS keyword"""
+    sql = f"""
+        SELECT a.analysis_profile, a.prompt_version, a.sector, a.platform, {identity},
+               a.level, a.sentiment_label, a.content_type, a.analysis_engine,
+               p.post_datetime, r.run_at AS source_run_at
+        FROM mom_index_analysis a
+        INNER JOIN mom_index_posts p
+          ON p.run_id=a.run_id AND p.sector=a.sector
+         AND p.platform=a.platform AND a.post_id <> '' AND p.post_id=a.post_id
+        INNER JOIN mom_index_runs r ON r.id=a.run_id
+        WHERE a.analysis_profile=%s AND a.prompt_version=%s AND a.analysis_engine='llm'
+          AND p.post_datetime <= %s AND r.run_at <= %s AND a.created_at <= %s
+    """
+    args = (PRODUCTION_PROFILE, R2_VERSION, now, now, now)
+    if start_day is not None:
+        sql += " AND p.post_datetime >= %s"
+        args += (start_day,)
+    cur.execute(sql + " ORDER BY a.id DESC", args)
+    unique = {}
+    for row in cur.fetchall():
+        # Match the exact version even on a case-insensitive MySQL collation.
+        if (row.get("prompt_version") != R2_VERSION or row.get("analysis_profile") != PRODUCTION_PROFILE
+                or row.get("analysis_engine") != "llm" or not row.get("post_id")):
+            continue
+        if row["platform"] == "xhs":
+            row = dict(row, platform="xiaohongshu")
+        unique.setdefault((row["sector"], row["platform"], row["post_id"]), row)
+    return list(unique.values())
+
+
+def fetch_production_rows(days: Optional[int] = None, *, now=None) -> List[Dict]:
+    """Read the R2 data for all production dashboard charts."""
     if not mysql_enabled():
         return []
+    now = now or beijing_now()
+    start_day = now.date() - timedelta(days=max(1, days) - 1) if days is not None else None
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            _ensure_tables(cur)
-            start_day = beijing_now().date() - timedelta(days=max(1, days) - 1) if days is not None else None
-            cur.execute(
-                """
-                SELECT a.id, a.analysis_profile, a.prompt_version, a.sector, a.platform, a.post_id,
-                       a.newbie_score, a.level, a.sentiment_score,
-                       a.sentiment_label, a.emotion_tags_json, a.sentiment_confidence, a.intent,
-                       a.intent_strength, a.position_status, a.market_outlook,
-                       a.content_type, a.analysis_engine, p.post_datetime,
-                       CASE WHEN JSON_VALID(p.raw_json)
-                            THEN JSON_UNQUOTE(JSON_EXTRACT(p.raw_json, '$.keyword')) END AS keyword,
-                       r.run_at AS source_run_at
-                FROM mom_index_analysis a
-                INNER JOIN mom_index_posts p
-                  ON p.run_id=a.run_id AND p.sector=a.sector
-                 AND p.platform=a.platform AND a.post_id <> '' AND p.post_id=a.post_id
-                INNER JOIN mom_index_runs r ON r.id=a.run_id
-                WHERE a.analysis_profile=%s
-                  AND a.analysis_engine='llm' AND p.post_datetime IS NOT NULL
-                """ + (" AND p.post_datetime >= %s " if start_day else "") + """
-                ORDER BY a.id DESC
-                """,
-                (PRODUCTION_PROFILE, start_day) if start_day else (PRODUCTION_PROFILE,),
-            )
-            rows = cur.fetchall()
-
-        unique = {}
-        for row in rows:
-            if row["platform"] == "xhs":
-                row["platform"] = "xiaohongshu"
-            unique.setdefault((row["sector"], row["platform"], row["post_id"]), row)
-        return list(unique.values())
+            return read_r2_dashboard_rows(cur, now, start_day=start_day)
     finally:
         conn.close()
 
@@ -1661,6 +1670,10 @@ def build_model_daily_snapshots(rows):
                 if not items:
                     continue
                 value = compute_sector_index(items)
+                llm = value["details"]["llm_profile"]
+                if llm.get("direction_only") and not llm["has_sentiment_data"]:
+                    # An all-skip card keeps its counts, but has no numerical reading.
+                    value["index"] = llm["market_sentiment_index"] = None
                 value.setdefault("details", {})["analysis_window"] = {
                     "mode": "day",
                     "label": f"北京时间 {day_key}",
